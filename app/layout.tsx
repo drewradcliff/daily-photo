@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { ClerkProvider, UserButton } from "@clerk/nextjs";
+import { ClerkProvider } from "@clerk/nextjs";
 import { cn } from "@/lib/utils";
-import UploadButton from "@/components/upload-button";
 
 const fontSans = Inter({ subsets: ["latin"], variable: "--font-sans" });
 
@@ -27,7 +26,6 @@ export default function RootLayout({
           )}
         >
           <main className="flex min-h-screen flex-col items-center justify-between gap-6 p-4 sm:p-24 lg:gap-24 lg:p-10">
-            <Header />
             {children}
             <footer>
               <p>daily photo - Drew Radcliff © {new Date().getFullYear()}</p>
@@ -36,17 +34,5 @@ export default function RootLayout({
         </body>
       </ClerkProvider>
     </html>
-  );
-}
-
-function Header() {
-  return (
-    <header className="flex w-full max-w-5xl items-center justify-between">
-      <p className="text-xl sm:text-base">daily photo</p>
-      <div className="flex gap-6">
-        <UploadButton />
-        <UserButton />
-      </div>
-    </header>
   );
 }

@@ -1,14 +1,15 @@
-# daily photo
+# Daily Photo
 
-Image dashboard for ePaper display.
+Clerk admins crop and select private photos for an ePaper display.
 
-## TODO
+## Device HTTP contract
 
-- [x] set up auth (clerk)
-- [x] set up database (vercel postgres)
-- [x] set up image storage (uploadthing)
-- [x] upload/delete image
-- [x] get active image (GET /api/image/)
-- [ ] set active image from dashboard
-- [ ] error logging
-- [ ] create user groups
+The display requests `GET /api/photo/<device-uuid>` over HTTPS with `Authorization: Bearer <device-token>`. It receives a JPEG directly. The old user-ID request and JSON URL response are retired. Invalid or revoked credentials return 401. No active photo returns 404.
+
+Each device needs its own random 32-byte token encoded as 64 lowercase hex characters. Provision it outside the app. Store only the lowercase hex SHA-256 digest of the **encoded token text** in `photo_devices.token_hash`. Bind the row to the admin's Clerk ID in `owner_id` and set `scope` to `photo:read-active`. Give the display its generated device UUID and the original token. Keep tokens out of URLs and logs. Setting that row's `revoked_at` disables the next request.
+
+Use **Set Active** to start a cycle. The device and dashboard count full 24-hour intervals since selection and wrap through that owner's current photos in upload order. Reads never update the database. Deleting the selected starting photo ends the cycle until another selection.
+
+## Local checks
+
+Run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm lint` and `pnpm exec tsc --noEmit`. Tests run the SQL migration in in-memory PostgreSQL (PGlite) with fixture identities and a mock SDK. They require no external services or credentials. Use fixture settings for `pnpm build`. Keep the shared preview database out of testing.

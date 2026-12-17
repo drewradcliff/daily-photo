@@ -1,8 +1,7 @@
 import { fontFamily } from "tailwindcss/defaultTheme"
-import { withUt } from "uploadthing/tw"
+import type { Config } from "tailwindcss"
 
-
-const config = withUt({
+const config: Config = {
   darkMode: ["class"],
   content: [
     './pages/**/*.{ts,tsx}',
@@ -80,6 +79,6 @@ const config = withUt({
     },
   },
   plugins: [require("tailwindcss-animate")],
-})
+}
 
 export default config

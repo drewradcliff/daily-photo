@@ -1,0 +1,6 @@
+overrides:
+  # Drizzle Kit's legacy loader pins esbuild 0.18. Use the same patched line as Kit.
+  '@esbuild-kit/core-utils>esbuild': 0.25.12
+  # Keep Vercel Blob's compatible transitives on patched releases.
+  '@vercel/blob>undici': 6.29.1
+  '@vercel/cli-config>zod': 4.6.6
