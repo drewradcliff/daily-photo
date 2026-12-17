@@ -2,14 +2,6 @@
 
 Clerk admins crop and select private photos for an ePaper display.
 
-## Server configuration
-
-- Keep the existing Clerk configuration. `CLERK_ADMIN_USER_IDS` is a server-only, comma-separated allowlist of exact Clerk user IDs. An empty list denies everyone. Each admin manages only their own photos.
-- `POSTGRES_URL` must point to an isolated database for testing. [The additive migration](db/private-photos.sql) creates `private_photos` and `photo_devices`. The app never reads or changes the legacy `images` rows or their UploadThing objects. Previously shared links remain outside this app's control.
-- Use a [private Vercel Blob store](https://vercel.com/docs/vercel-blob/private-storage) with server-side [SDK authentication](https://vercel.com/docs/vercel-blob/using-blob-sdk). Keep credentials out of the client and device. The server derives immutable paths from the owner's hash and a generated photo UUID.
-
-Uploads are cropped in the browser. The server accepts a JPEG up to 768 KiB and 1600 pixels per side, decodes it, strips metadata and checks the encoded size again. The dashboard loads bytes from `GET /api/images/<photo-uuid>` with the admin's session.
-
 ## Device HTTP contract
 
 The display requests `GET /api/photo/<device-uuid>` over HTTPS with `Authorization: Bearer <device-token>`. It receives a JPEG directly. The old user-ID request and JSON URL response are retired. Invalid or revoked credentials return 401. No active photo returns 404.
