@@ -1,0 +1,330 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, beforeEach, test } from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import sharp from "sharp";
+import { devices, photos } from "@/db/schema";
+import { createBlobStore, type PhotoStore } from "@/lib/blob";
+import { MAX_EDGE, MAX_JPEG_BYTES } from "@/lib/image-limits";
+import { createPhotos } from "@/lib/photos";
+
+const client = new PGlite();
+const db = drizzle(client);
+const files = new Map<string, Buffer>();
+const calls: string[] = [];
+function metadata(pathname: string) {
+  return {
+    pathname,
+    contentType: "image/jpeg",
+    etag: "fixture",
+    contentDisposition: "inline",
+    url: "https://private.invalid/photo",
+    downloadUrl: "https://private.invalid/download",
+  };
+}
+
+// Run the production adapter with an in-memory SDK double. No network or credentials.
+const store = createBlobStore({
+  async put(path, bytes, options) {
+    calls.push("put");
+    assert.deepEqual(options, {
+      access: "private",
+      contentType: "image/jpeg",
+      addRandomSuffix: false,
+      allowOverwrite: false,
+    });
+    assert.ok(!files.has(path));
+    assert.ok(Buffer.isBuffer(bytes));
+    files.set(path, bytes);
+    return metadata(path);
+  },
+  async get(path, options) {
+    calls.push("get");
+    assert.deepEqual(options, { access: "private" });
+    const bytes = files.get(path);
+    if (!bytes) return null;
+    return {
+      statusCode: 200,
+      headers: new Headers(),
+      stream: new Response(new Uint8Array(bytes)).body!,
+      blob: {
+        ...metadata(path),
+        cacheControl: "",
+        uploadedAt: new Date(),
+        size: bytes.length,
+      },
+    };
+  },
+  async del(path) {
+    calls.push("delete");
+    assert.ok(typeof path === "string" && files.delete(path));
+  },
+});
+
+const admins = new Set(["user_a", "user_b"]);
+function session(id: string | null, storage: PhotoStore = store) {
+  return createPhotos(db, storage, async () => id, admins);
+}
+const alice = session("user_a");
+const bob = session("user_b");
+const display = session(null);
+const legacyKey = randomUUID();
+const legacyRow = {
+  id: 1,
+  user_id: "user_a",
+  key: legacyKey,
+  url: "https://legacy.invalid/example",
+  is_active: true,
+};
+
+function jpegFile(bytes: Uint8Array, type = "image/jpeg") {
+  return new File([new Uint8Array(bytes)], "original.jpg", { type });
+}
+
+let tiny: File;
+before(async () => {
+  await client.exec(
+    "CREATE TABLE images(id serial, user_id text, key text, url text, is_active boolean)",
+  );
+  await client.query(
+    "INSERT INTO images VALUES ($1,$2,$3,$4,$5)",
+    Object.values(legacyRow),
+  );
+  await client.exec(readFileSync("db/private-photos.sql", "utf8"));
+  tiny = jpegFile(
+    await sharp({
+      create: { width: 3, height: 4, channels: 3, background: "blue" },
+    })
+      .jpeg()
+      .toBuffer(),
+  );
+});
+beforeEach(async () => {
+  await client.exec("TRUNCATE private_photos, photo_devices");
+  files.clear();
+  calls.length = 0;
+});
+after(async () => {
+  await client.close();
+});
+
+async function grant(owner = "user_a", scope = "photo:read-active") {
+  const token = randomBytes(32).toString("hex");
+  const [device] = await db
+    .insert(devices)
+    .values({
+      ownerId: owner,
+      scope,
+      tokenHash: createHash("sha256").update(token).digest("hex"),
+    })
+    .returning({ id: devices.id });
+  const request = new Request("https://fixture.invalid/", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  return { ...device, request };
+}
+
+async function uploaded(service = alice) {
+  assert.equal(await service.upload(tiny), true);
+  return (await service.dashboard())!.at(-1)!.id;
+}
+
+async function checkJpeg(response: Response, id: string) {
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("content-type"), "image/jpeg");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("location"), null);
+  const path = [...files.keys()].find((name) => name.endsWith(`/${id}.jpg`))!;
+  assert.match(path, /^photos\/[0-9a-f]{64}\/[0-9a-f-]{36}\.jpg$/);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.deepEqual(bytes, files.get(path));
+  assert.equal((await sharp(bytes).metadata()).format, "jpeg");
+}
+
+test("tiny upload, private admin read, activation and scoped delete", async () => {
+  const id = await uploaded();
+  assert.deepEqual(await alice.dashboard(), [{ id, isActive: false }]);
+  await checkJpeg(await alice.adminImage(id), id);
+  assert.equal(await alice.activate(id), true);
+  assert.deepEqual(await alice.dashboard(), [{ id, isActive: true }]);
+  assert.equal(await alice.remove(id), true);
+  assert.equal(files.size, 0);
+  assert.equal((await alice.adminImage(id)).status, 404);
+  assert.deepEqual(calls, ["put", "get", "delete"]);
+});
+
+test("no session, non-admin and empty allowlist cannot list, read or mutate", async () => {
+  const id = await uploaded();
+  for (const service of [
+    display,
+    session("ordinary"),
+    createPhotos(db, store, async () => "user_a", new Set()),
+  ]) {
+    assert.equal(await service.dashboard(), null);
+    assert.equal(await service.upload(tiny), false);
+    assert.equal(await service.activate(id), false);
+    assert.equal(await service.remove(id), false);
+    assert.equal((await service.adminImage(id)).status, 403);
+  }
+  assert.deepEqual(calls, ["put"]);
+});
+
+test("another admin cannot read, activate, clear or remove a different owner's photos", async () => {
+  const a = await uploaded();
+  const b = await uploaded(bob);
+  await alice.activate(a);
+  await bob.activate(b);
+  assert.equal((await bob.adminImage(a)).status, 404);
+  assert.equal(await bob.activate(a), false);
+  assert.equal(await bob.remove(a), false);
+  assert.deepEqual(await alice.dashboard(), [{ id: a, isActive: true }]);
+  assert.deepEqual(await bob.dashboard(), [{ id: b, isActive: true }]);
+  assert.deepEqual(calls, ["put", "put"]);
+});
+
+test("legacy rows stay unchanged and never reach the adapter or dashboard", async () => {
+  const device = await grant();
+  assert.deepEqual(await alice.dashboard(), []);
+  assert.equal(
+    (await display.deviceImage(device.request, device.id)).status,
+    404,
+  );
+  for (const id of ["1", legacyKey, legacyRow.url]) {
+    assert.equal((await alice.adminImage(id)).status, 404);
+    assert.equal(await alice.activate(id), false);
+    assert.equal(await alice.remove(id), false);
+  }
+  assert.deepEqual(calls, []);
+  const id = await uploaded();
+  await alice.activate(id);
+  await alice.remove(id);
+  assert.deepEqual((await client.query("SELECT * FROM images")).rows, [
+    legacyRow,
+  ]);
+});
+
+test("reject empty, oversized, corrupt, mislabelled or over-dimensioned images before storage", async () => {
+  const png = await sharp(await tiny.arrayBuffer())
+    .png()
+    .toBuffer();
+  const wide = await sharp({
+    create: { width: MAX_EDGE + 1, height: 2, channels: 3, background: "red" },
+  })
+    .jpeg()
+    .toBuffer();
+  for (const file of [
+    jpegFile(Buffer.alloc(0)),
+    jpegFile(Buffer.alloc(MAX_JPEG_BYTES + 1)),
+    jpegFile(Buffer.from([255, 216, 255, 0])),
+    jpegFile(png),
+    jpegFile(png, "image/png"),
+    jpegFile(wide),
+  ]) {
+    assert.equal(await alice.upload(file), false);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await alice.dashboard(), []);
+});
+
+test("read-only device gets only its owner's active image, rotating by day without writes", async () => {
+  const first = await uploaded();
+  const other = await uploaded(bob);
+  const second = await uploaded();
+  await bob.activate(other);
+  const device = await grant();
+  const read = () => display.deviceImage(device.request, device.id);
+  assert.equal((await read()).status, 404);
+  await alice.activate(first);
+  await checkJpeg(await read(), first);
+  for (const [days, id] of [
+    [1, second],
+    [2, first],
+  ] as const) {
+    await db
+      .update(photos)
+      .set({ activatedAt: new Date(Date.now() - days * 86_400_000) })
+      .where(eq(photos.id, first));
+    const before = await db.select().from(photos).orderBy(photos.id);
+    await checkJpeg(await read(), id);
+    assert.deepEqual(await db.select().from(photos).orderBy(photos.id), before);
+    assert.equal(
+      (await alice.dashboard())!.find((row) => row.isActive)?.id,
+      id,
+    );
+  }
+  await alice.activate(second);
+  await checkJpeg(await read(), second);
+});
+
+test("device requires bearer, matching device, allowed owner, exact scope and live grant", async () => {
+  const id = await uploaded();
+  await alice.activate(id);
+  const a = await grant();
+  const b = await grant("user_b");
+  const wrongScope = await grant("user_a", "other");
+  const removedOwner = await grant("ordinary");
+  const noAuth = new Request("https://fixture.invalid/");
+  for (const [request, deviceId] of [
+    [noAuth, a.id],
+    [a.request, b.id],
+    [b.request, a.id],
+    [a.request, "user_a"],
+    [wrongScope.request, wrongScope.id],
+    [removedOwner.request, removedOwner.id],
+  ] as const) {
+    const response = await alice.deviceImage(request, deviceId);
+    assert.equal(response.status, 401);
+    assert.equal(response.body, null);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+  }
+  assert.deepEqual(calls, ["put"]);
+  await checkJpeg(await display.deviceImage(a.request, a.id), id);
+  await db
+    .update(devices)
+    .set({ revokedAt: new Date() })
+    .where(eq(devices.id, a.id));
+  assert.equal((await display.deviceImage(a.request, a.id)).status, 401);
+  assert.deepEqual(calls, ["put", "get"]);
+});
+
+test("storage errors do not create metadata, remove retryable rows or reveal details", async () => {
+  async function unavailable(): Promise<never> {
+    throw new Error("fixture error");
+  }
+  const failed = session("user_a", {
+    put: unavailable,
+    delete: unavailable,
+    get: unavailable,
+  });
+  await assert.rejects(failed.upload(tiny));
+  assert.deepEqual(await alice.dashboard(), []);
+  const id = await uploaded();
+  await assert.rejects(failed.remove(id));
+  assert.deepEqual(await alice.dashboard(), [{ id, isActive: false }]);
+  const response = await failed.adminImage(id);
+  assert.equal(response.status, 503);
+  assert.equal(response.body, null);
+  files.clear();
+  assert.equal((await alice.adminImage(id)).status, 404);
+});
+
+test("failed metadata insert compensates only the new upload", async () => {
+  const previous = await uploaded();
+  await client.exec(
+    "ALTER TABLE private_photos ADD CONSTRAINT fixture_fail CHECK (false) NOT VALID",
+  );
+  try {
+    await assert.rejects(alice.upload(tiny));
+    assert.deepEqual(calls, ["put", "put", "delete"]);
+    assert.equal(files.size, 1);
+    await checkJpeg(await alice.adminImage(previous), previous);
+  } finally {
+    await client.exec(
+      "ALTER TABLE private_photos DROP CONSTRAINT fixture_fail",
+    );
+  }
+});

@@ -1,26 +1,34 @@
-import { auth } from "@clerk/nextjs/server";
+import { UserButton } from "@clerk/nextjs";
+import UploadButton from "@/components/upload-button";
 import NextImage from "next/image";
-import { getImages } from "./utils";
+import { photoService } from "@/lib/server";
 import DropdownButton from "@/components/dropdown-button";
 import { Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AspectRatio } from "@/components/ui/aspect-ratio";
 
 export default async function Home() {
-  const { userId } = await auth.protect();
-
-  const data = await getImages(userId);
+  const data = await photoService.dashboard();
 
   return (
     <>
-      {data.length > 0 ? (
+      <header className="flex w-full max-w-5xl items-center justify-between">
+        <p className="text-xl sm:text-base">daily photo</p>
+        <div className="flex gap-6">
+          {data && <UploadButton />}
+          <UserButton />
+        </div>
+      </header>
+      {!data ? (
+        <p>Admin access required.</p>
+      ) : data.length > 0 ? (
         <div className="grid-cols grid gap-3 md:grid-cols-2 lg:grid-cols-4">
-          {data.map(({ id, url, key, isActive }) => (
+          {data.map(({ id, isActive }) => (
             <div key={id} className="relative w-72">
-              <DropdownButton imageKey={key} />
+              <DropdownButton imageId={id} />
               <AspectRatio ratio={3 / 4}>
                 <NextImage
-                  src={url}
+                  src={`/api/images/${id}`}
                   alt="Image"
                   className={cn([
                     "rounded-md object-cover",

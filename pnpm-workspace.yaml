@@ -1,7 +1,6 @@
 overrides:
   # Drizzle Kit's legacy loader pins esbuild 0.18. Use the same patched line as Kit.
   '@esbuild-kit/core-utils>esbuild': 0.25.12
-  # UploadThing 7 pins older Effect releases. Keep platform and its peer aligned.
-  'uploadthing>@effect/platform': 0.97.2
-  'uploadthing>effect': 3.22.6
-  '@uploadthing/shared>effect': 3.22.6
+  # Keep Vercel Blob's compatible transitives on patched releases.
+  '@vercel/blob>undici': 6.29.1
+  '@vercel/cli-config>zod': 4.6.6

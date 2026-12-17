@@ -1,11 +1,16 @@
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-
-const isPublicRoute = createRouteMatcher(["/api/uploadthing", "/api/photo(.*)"]);
+import { clerkMiddleware } from "@clerk/nextjs/server";
 
 export default clerkMiddleware(async (auth, request) => {
-  if (!isPublicRoute(request)) await auth.protect();
+  // Image requests check the Clerk session in the handler and return HTTP errors.
+  if (!request.nextUrl.pathname.startsWith("/api/images/"))
+    await auth.protect();
 });
 
 export const config = {
-  matcher: ["/((?!.+\\.[\\w]+$|_next).*)", "/", "/(api|trpc)(.*)"],
+  // The display route handles its own bearer credentials, independently of Clerk.
+  matcher: [
+    "/((?!api/photo/|.+\\.[\\w]+$|_next).*)",
+    "/",
+    "/api/images/:path*",
+  ],
 };

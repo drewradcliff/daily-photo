@@ -1,27 +1,27 @@
 "use server";
 
-import { UTApi } from "uploadthing/server";
 import { revalidatePath } from "next/cache";
-import { db } from "@/db";
-import { images } from "@/db/schema";
-import { eq, ne } from "drizzle-orm";
+import { photoService } from "@/lib/server";
 
-const utapi = new UTApi();
-
-export async function revalidate() {
+async function mutate(operation: () => Promise<boolean>) {
+  try {
+    if (!(await operation())) return false;
+  } catch {
+    // Do not pass storage or database errors to the client or framework logs.
+    return false;
+  }
   revalidatePath("/");
+  return true;
 }
 
-export async function deleteImage(key: string) {
-  await utapi.deleteFiles(key);
-  await db.delete(images).where(eq(images.key, key));
-  revalidatePath("/");
+export async function uploadImage(file: File) {
+  return mutate(() => photoService.upload(file));
 }
 
-export async function setActive(key: string) {
-  await db.transaction(async (tx) => {
-    await tx.update(images).set({ isActive: true }).where(eq(images.key, key));
-    await tx.update(images).set({ isActive: false }).where(ne(images.key, key));
-  });
-  revalidatePath("/");
+export async function deleteImage(id: string) {
+  return mutate(() => photoService.remove(id));
+}
+
+export async function setActive(id: string) {
+  return mutate(() => photoService.activate(id));
 }
