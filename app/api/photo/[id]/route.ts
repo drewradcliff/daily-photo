@@ -4,12 +4,13 @@ import { and, eq, gt } from "drizzle-orm";
 
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } },
+  { params }: { params: Promise<{ id: string }> },
 ) {
+  const { id } = await params;
   const [activeImage] = await db
     .select()
     .from(images)
-    .where(and(eq(images.isActive, true), eq(images.userId, params.id)))
+    .where(and(eq(images.isActive, true), eq(images.userId, id)))
     .limit(1);
 
   if (activeImage) {
@@ -25,7 +26,7 @@ export async function GET(
       const [nextImage] = await db
         .select()
         .from(images)
-        .where(and(eq(images.userId, params.id), gt(images.id, activeImage.id)))
+        .where(and(eq(images.userId, id), gt(images.id, activeImage.id)))
         .orderBy(images.id)
         .limit(1);
 
@@ -39,7 +40,7 @@ export async function GET(
         const [firstImage] = await db
           .select()
           .from(images)
-          .where(eq(images.userId, params.id))
+          .where(eq(images.userId, id))
           .orderBy(images.id)
           .limit(1);
 

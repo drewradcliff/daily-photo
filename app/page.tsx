@@ -1,4 +1,4 @@
-import { redirectToSignIn, auth } from "@clerk/nextjs";
+import { auth } from "@clerk/nextjs/server";
 import NextImage from "next/image";
 import { getImages } from "./utils";
 import DropdownButton from "@/components/dropdown-button";
@@ -7,11 +7,7 @@ import { cn } from "@/lib/utils";
 import { AspectRatio } from "@/components/ui/aspect-ratio";
 
 export default async function Home() {
-  const { userId } = auth();
-  if (!userId) {
-    redirectToSignIn();
-    return null;
-  }
+  const { userId } = await auth.protect();
 
   const data = await getImages(userId);
 

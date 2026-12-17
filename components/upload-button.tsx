@@ -3,6 +3,8 @@
 import { CloudUpload, Loader } from "lucide-react";
 import { revalidate } from "../app/actions";
 import { generateReactHelpers } from "@uploadthing/react";
+import { generateMimeTypes } from "uploadthing/client";
+import type { UploadRouter } from "@/app/api/uploadthing/core";
 import { useCallback, useRef, useState } from "react";
 import ReactCrop, {
   centerCrop,
@@ -21,6 +23,8 @@ import {
 import { Button } from "./ui/button";
 import "react-image-crop/dist/ReactCrop.css";
 
+const { useUploadThing } = generateReactHelpers<UploadRouter>();
+
 export default function UploadButton() {
   const [loading, setLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
@@ -29,9 +33,8 @@ export default function UploadButton() {
   const [croppedImage, setCroppedImage] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const ref = useRef<HTMLInputElement>(null);
-  const { useUploadThing } = generateReactHelpers();
 
-  const { startUpload, permittedFileInfo } = useUploadThing("imageUploader", {
+  const { startUpload, routeConfig } = useUploadThing("imageUploader", {
     onUploadBegin: () => setLoading(true),
     onClientUploadComplete: () => {
       setLoading(false);
@@ -40,9 +43,7 @@ export default function UploadButton() {
     onUploadError: () => setLoading(false),
   });
 
-  const fileTypes = permittedFileInfo?.config
-    ? Object.keys(permittedFileInfo?.config)
-    : [];
+  const fileTypes = routeConfig ? generateMimeTypes(routeConfig) : [];
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.files?.length) {
