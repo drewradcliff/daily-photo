@@ -9,7 +9,7 @@ export default clerkMiddleware(async (auth, request) => {
 export const config = {
   // The display route handles its own bearer credentials, independently of Clerk.
   matcher: [
-    "/((?!api/photo/|.+\\.[\\w]+$|_next).*)",
+    "/((?!api/photo/|api/guest-upload(?:/|$)|upload(?:/|$)|.+\\.[\\w]+$|_next).*)",
     "/",
     "/api/images/:path*",
   ],

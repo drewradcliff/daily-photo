@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
+  integer,
   pgTable,
   serial,
   text,
@@ -44,4 +45,17 @@ export const devices = pgTable("photo_devices", {
   tokenHash: text("token_hash").notNull().unique(),
   scope: text("scope").notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
+});
+
+// One explicitly revocable, upload-only link per owner. Tokens are never stored.
+export const uploadLinks = pgTable("photo_upload_links", {
+  ownerId: text("owner_id").primaryKey(),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  attemptsTotal: integer("attempts_total").notNull().default(0),
+  day: text("day").notNull(),
+  attemptsDay: integer("attempts_day").notNull().default(0),
 });
