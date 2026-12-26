@@ -5,6 +5,9 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { devices, photos } from "@/db/schema";
 import type { PhotoStore } from "./blob";
 import { validatedJpeg } from "./jpeg";
+import { MAX_JPEG_BYTES } from "./image-limits";
+
+export const MAX_ALBUM_PHOTOS = 1000;
 
 const isId = (id: string) =>
   typeof id === "string" &&
@@ -45,12 +48,13 @@ export function createPhotos(
   }
 
   // The last manual selection starts the cycle. A device GET never mutates it.
-  async function rotation(owner: string) {
-    const rows = await db
+  async function rotation(owner: string, bounded = false) {
+    const query = db
       .select({ id: photos.id, activatedAt: photos.activatedAt })
       .from(photos)
       .where(eq(photos.ownerId, owner))
       .orderBy(photos.createdAt, photos.id);
+    const rows = await (bounded ? query.limit(MAX_ALBUM_PHOTOS + 1) : query);
     const index = rows.findIndex((row) => row.activatedAt !== null);
     const start = rows[index]?.activatedAt;
     if (!start) return { rows, activeId: null };
@@ -66,6 +70,66 @@ export function createPhotos(
     if (!body) return denied(404);
     return new Response(body, {
       headers: { ...privateHeaders, "Content-Type": "image/jpeg" },
+    });
+  }
+
+  // Existing grants retain active-only access. Album access explicitly expands
+  // the permission; never expose the gallery under an old, narrower grant.
+  async function deviceGrant(request: Request, deviceId: string) {
+    const token = /^Bearer ([0-9a-f]{64})$/i.exec(
+      request.headers.get("authorization") ?? "",
+    )?.[1];
+    if (!token || !isId(deviceId)) return null;
+    const [grant] = await db
+      .select({ owner: devices.ownerId, scope: devices.scope })
+      .from(devices)
+      .where(
+        and(
+          eq(devices.id, deviceId),
+          eq(devices.tokenHash, hash(token)),
+          isNull(devices.revokedAt),
+        ),
+      );
+    if (
+      !grant ||
+      !adminIds.has(grant.owner) ||
+      !["photo:read-active", "photo:read-album"].includes(grant.scope)
+    )
+      return null;
+    return grant;
+  }
+
+  // Download only one immutable, owner-scoped JPEG per request. Limit buffering
+  // even if storage returns unexpected data; checksum covers the exact bytes.
+  async function albumJpeg(owner: string, id: string) {
+    const body = await store.get(pathFor(owner, id));
+    if (!body) return denied(404);
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > MAX_JPEG_BYTES) {
+          await reader.cancel();
+          return denied(503);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = Buffer.concat(chunks, length);
+    if (!length) return denied(503);
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        ...privateHeaders,
+        "Content-Type": "image/jpeg",
+        "Content-Length": String(length),
+        "X-Photo-SHA256": createHash("sha256").update(bytes).digest("hex"),
+      },
     });
   }
 
@@ -149,26 +213,51 @@ export function createPhotos(
     },
 
     async deviceImage(request: Request, deviceId: string) {
-      const token = /^Bearer ([0-9a-f]{64})$/i.exec(
-        request.headers.get("authorization") ?? "",
-      )?.[1];
-      if (!token || !isId(deviceId)) return denied(401);
       try {
-        const [grant] = await db
-          .select({ owner: devices.ownerId })
-          .from(devices)
-          .where(
-            and(
-              eq(devices.id, deviceId),
-              eq(devices.tokenHash, hash(token)),
-              eq(devices.scope, "photo:read-active"),
-              isNull(devices.revokedAt),
-            ),
-          );
-        if (!grant || !adminIds.has(grant.owner)) return denied(401);
+        const grant = await deviceGrant(request, deviceId);
+        if (!grant) return denied(401);
         const { activeId } = await rotation(grant.owner);
         if (!activeId) return denied(404);
         return await stream(grant.owner, activeId);
+      } catch {
+        return denied(503);
+      }
+    },
+
+    async deviceAlbum(request: Request, deviceId: string) {
+      try {
+        const grant = await deviceGrant(request, deviceId);
+        if (!grant) return denied(401);
+        if (grant.scope !== "photo:read-album") return denied(403);
+        const { rows, activeId } = await rotation(grant.owner, true);
+        if (rows.length > MAX_ALBUM_PHOTOS) return denied(413);
+        // IDs are immutable and upload-ordered. No owner, token or Blob URL
+        // reaches the device. A manifest GET reads no image objects.
+        return Response.json(
+          { version: 1, activeId, photos: rows.map(({ id }) => id) },
+          { headers: privateHeaders },
+        );
+      } catch {
+        return denied(503);
+      }
+    },
+
+    async deviceAlbumPhoto(
+      request: Request,
+      deviceId: string,
+      photoId: string,
+    ) {
+      try {
+        const grant = await deviceGrant(request, deviceId);
+        if (!grant) return denied(401);
+        if (grant.scope !== "photo:read-album") return denied(403);
+        if (!isId(photoId)) return denied(404);
+        const [photo] = await db
+          .select({ id: photos.id })
+          .from(photos)
+          .where(ownedPhoto(grant.owner, photoId));
+        if (!photo) return denied(404);
+        return await albumJpeg(grant.owner, photo.id);
       } catch {
         return denied(503);
       }
