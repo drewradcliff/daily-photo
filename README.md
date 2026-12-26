@@ -13,3 +13,34 @@ Use **Set Active** to start a cycle. The device and dashboard count full 24-hour
 ## Local checks
 
 Run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm lint` and `pnpm exec tsc --noEmit`. Tests run the SQL migration in in-memory PostgreSQL (PGlite) with fixture identities and a mock SDK. They require no external services or credentials. Use fixture settings for `pnpm build`. Keep the shared preview database out of testing.
+
+## Offline album sync (opt-in grant)
+
+Provision the same device grant with scope `photo:read-album` instead of
+`photo:read-active`. Either scope still supports the active JPEG endpoint.
+An existing active-only grant cannot list or download other photos; upgrade
+only the intended device grant after reviewing that broader read-only access.
+
+`GET /api/photo/<device-uuid>/album` uses the same Bearer header and returns
+private, non-cacheable JSON, e.g.:
+
+```json
+{"version":1,"activeId":null,"photos":[]}
+```
+
+`photos` contains that owner's immutable photo UUIDs in upload order.
+`activeId` is the same daily selection as the existing endpoint (null if
+no cycle has been started). The manifest performs no Blob reads and includes
+no owner identifiers or storage URLs. Up to 1,000 photos are supported;
+larger albums return 413, never a truncated manifest.
+
+`GET /api/photo/<device-uuid>/album/<photo-uuid>` returns a private JPEG
+with `Content-Length` and `X-Photo-SHA256` (lowercase hexadecimal SHA-256
+of the exact bytes). Devices can reuse verified copies because uploads
+have new UUIDs and are never overwritten. Both routes independently
+authenticate every request: invalid, revoked or disallowed grants return
+401, an active-only grant returns 403, and unknown/deleted/foreign photos
+return 404. Storage errors return 503. No DB migration is required.
+Deletion or revocation cannot recall an offline device's already-downloaded
+copies or erase the persistent e-paper image; the viewer reconciles its
+private cache on its next authorized manifest or explicit denial.

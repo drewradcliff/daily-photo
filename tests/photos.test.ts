@@ -328,3 +328,134 @@ test("failed metadata insert compensates only the new upload", async () => {
     );
   }
 });
+
+test("album manifest is ordered, owner-scoped, read-only and follows activation", async () => {
+  const first = await uploaded();
+  const foreign = await uploaded(bob);
+  const second = await uploaded();
+  await db
+    .update(photos)
+    .set({ createdAt: new Date(0) })
+    .where(eq(photos.id, first));
+  const device = await grant("user_a", "photo:read-album");
+  const manifest = () => display.deviceAlbum(device.request, device.id);
+  const before = await db.select().from(photos).orderBy(photos.id);
+  calls.length = 0;
+  let response = await manifest();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), {
+    version: 1,
+    activeId: null,
+    photos: [first, second],
+  });
+  assert.deepEqual(await db.select().from(photos).orderBy(photos.id), before);
+  assert.equal(await alice.activate(first), true);
+  await db
+    .update(photos)
+    .set({ activatedAt: new Date(Date.now() - 86_400_000) })
+    .where(eq(photos.id, first));
+  response = await manifest();
+  assert.deepEqual(await response.json(), {
+    version: 1,
+    activeId: second,
+    photos: [first, second],
+  });
+  assert.deepEqual(calls, []);
+  await checkJpeg(await display.deviceImage(device.request, device.id), second);
+  const download = await display.deviceAlbumPhoto(
+    device.request,
+    device.id,
+    first,
+  );
+  const bytes = Buffer.from(await download.clone().arrayBuffer());
+  assert.equal(download.headers.get("content-length"), String(bytes.length));
+  assert.equal(
+    download.headers.get("x-photo-sha256"),
+    createHash("sha256").update(bytes).digest("hex"),
+  );
+  await checkJpeg(download, first);
+  assert.equal(
+    (await display.deviceAlbumPhoto(device.request, device.id, foreign)).status,
+    404,
+  );
+  assert.equal(
+    (await display.deviceAlbumPhoto(device.request, device.id, "../secret"))
+      .status,
+    404,
+  );
+  await alice.remove(first);
+  assert.equal(
+    (await display.deviceAlbumPhoto(device.request, device.id, first)).status,
+    404,
+  );
+  assert.deepEqual(await (await manifest()).json(), {
+    version: 1,
+    activeId: null,
+    photos: [second],
+  });
+  await alice.remove(second);
+  assert.deepEqual(await (await manifest()).json(), {
+    version: 1,
+    activeId: null,
+    photos: [],
+  });
+});
+
+test("album permissions require explicit read-album scope and are checked per request", async () => {
+  const id = await uploaded();
+  const old = await grant();
+  const device = await grant("user_a", "photo:read-album");
+  const other = await grant("user_b", "photo:read-album");
+  const disallowed = await grant("ordinary", "photo:read-album");
+  const read = async (request: Request, deviceId: string, status: number) => {
+    const manifest = await display.deviceAlbum(request, deviceId);
+    const image = await display.deviceAlbumPhoto(request, deviceId, id);
+    assert.equal(manifest.status, status);
+    assert.equal(image.status, status);
+    assert.equal(manifest.body, null);
+    assert.equal(image.body, null);
+  };
+  await read(old.request, old.id, 403);
+  await read(device.request, other.id, 401);
+  await read(disallowed.request, disallowed.id, 401);
+  await read(new Request("https://fixture.invalid"), device.id, 401);
+  assert.equal(
+    (await display.deviceAlbumPhoto(other.request, other.id, id)).status,
+    404,
+  );
+  await db
+    .update(devices)
+    .set({ revokedAt: new Date() })
+    .where(eq(devices.id, device.id));
+  await read(device.request, device.id, 401);
+  assert.deepEqual(calls, ["put"]);
+});
+
+test("oversized manifest fails closed and oversized storage download is bounded", async () => {
+  const id = await uploaded();
+  const device = await grant("user_a", "photo:read-album");
+  await db
+    .insert(photos)
+    .values(
+      Array.from({ length: 1000 }, () => ({
+        id: randomUUID(),
+        ownerId: "user_a",
+      })),
+    );
+  assert.equal(
+    (await display.deviceAlbum(device.request, device.id)).status,
+    413,
+  );
+  const path = [...files.keys()][0];
+  files.set(path, Buffer.alloc(MAX_JPEG_BYTES + 1));
+  assert.equal(
+    (await display.deviceAlbumPhoto(device.request, device.id, id)).status,
+    503,
+  );
+  files.clear();
+  assert.equal(
+    (await display.deviceAlbumPhoto(device.request, device.id, id)).status,
+    404,
+  );
+});
