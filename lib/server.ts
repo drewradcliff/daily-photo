@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { db } from "@/db";
 import { privateBlob } from "./blob";
 import { createPhotos } from "./photos";
+import { createGuestUploads } from "./guest-uploads";
 
 const admins = new Set(
   process.env.CLERK_ADMIN_USER_IDS?.split(",")
@@ -10,12 +11,15 @@ const admins = new Set(
     .filter(Boolean),
 );
 
-export const photoService = createPhotos(
+async function sessionUser() {
+  const session = await auth({ acceptsToken: "session_token" });
+  return session.isAuthenticated ? session.userId : null;
+}
+
+export const photoService = createPhotos(db, privateBlob, sessionUser, admins);
+export const guestService = createGuestUploads(
   db,
   privateBlob,
-  async () => {
-    const session = await auth({ acceptsToken: "session_token" });
-    return session.isAuthenticated ? session.userId : null;
-  },
+  sessionUser,
   admins,
 );

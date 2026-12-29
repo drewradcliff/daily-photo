@@ -4,6 +4,18 @@ const nextConfig = {
   skipProxyUrlNormalize: true,
   // Private images need the viewer's session and must bypass the optimizer cache.
   images: { unoptimized: true },
+  async headers() {
+    return [
+      {
+        source: "/upload",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Cache-Control", value: "private, no-store" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

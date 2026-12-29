@@ -44,3 +44,39 @@ return 404. Storage errors return 503. No DB migration is required.
 Deletion or revocation cannot recall an offline device's already-downloaded
 copies or erase the persistent e-paper image; the viewer reconciles its
 private cache on its next authorized manifest or explicit denial.
+
+## Guest QR uploads
+
+Apply the additive `db/upload-links.sql` migration to the intended database
+before deploying this feature. Existing photos and device grants are untouched.
+Admin/sign-in and frame APIs continue to work even if the migration has not yet
+been applied; creating an upload link will be unavailable until it is.
+
+An authorized dashboard admin can generate one upload-only link, copy it or
+download a printable QR PNG. Save the QR or link when it is generated: only the
+SHA-256 hash is stored, so a lost QR must be revoked and replaced. Anyone with
+the code can upload photos to that owner's private album, not read, delete,
+activate or manage photos. Revoke the link to disable all printed/shared
+copies; already-uploaded photos remain. Do not share the QR publicly.
+
+The capability is a random 32-byte token in the URL fragment (`/upload#…`),
+not a query string or path. The guest page removes the fragment after reading
+it and sends it only as a Bearer header to the same-origin upload endpoint.
+The guest page needs no Clerk session; no third-party QR renderer is used.
+Reloading a guest page requires re-scanning the QR. Guest uploads use the
+same private JPEG validation/storage and 3:5 portrait crop as admin uploads.
+New photos join the existing album rotation; Set Active behavior is unchanged.
+
+There are durable per-link limits of 50 authorized upload attempts per UTC day
+and 500 per link, including corrupt images and storage failures. Therefore a
+shared link cannot cause unbounded storage growth. Replacement links retain
+today's attempt count. Both admin and guest uploads stop at 1,000 photos in the owner's album.
+The API accepts at most 768 KiB of JPEG data and validates dimensions before
+storing. HTTP headers and response bodies never expose a token, storage URL,
+owner identity, or photo list. Configure platform-level abuse controls if the
+link will be shared widely; unauthorized requests are not subject to a
+per-link quota because they cannot identify a valid link.
+
+Rollout: test migration in an isolated test database, deploy a preview with
+fixture credentials/data, then apply the production migration and deploy after
+approval. Print the QR from the production site, not a protected preview.

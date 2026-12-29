@@ -6,7 +6,12 @@ import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import sharp from "sharp";
-import { devices, photos } from "@/db/schema";
+import { devices, photos, uploadLinks } from "@/db/schema";
+import { createGuestUploads } from "@/lib/guest-uploads";
+import {
+  LINK_DAILY_ATTEMPTS,
+  LINK_TOTAL_ATTEMPTS,
+} from "@/lib/upload-link-limits";
 import { createBlobStore, type PhotoStore } from "@/lib/blob";
 import { MAX_EDGE, MAX_JPEG_BYTES } from "@/lib/image-limits";
 import { createPhotos } from "@/lib/photos";
@@ -94,6 +99,7 @@ before(async () => {
     Object.values(legacyRow),
   );
   await client.exec(readFileSync("db/private-photos.sql", "utf8"));
+  await client.exec(readFileSync("db/upload-links.sql", "utf8"));
   tiny = jpegFile(
     await sharp({
       create: { width: 3, height: 4, channels: 3, background: "blue" },
@@ -103,7 +109,9 @@ before(async () => {
   );
 });
 beforeEach(async () => {
-  await client.exec("TRUNCATE private_photos, photo_devices");
+  await client.exec(
+    "TRUNCATE private_photos, photo_devices, photo_upload_links",
+  );
   files.clear();
   calls.length = 0;
 });
@@ -435,14 +443,12 @@ test("album permissions require explicit read-album scope and are checked per re
 test("oversized manifest fails closed and oversized storage download is bounded", async () => {
   const id = await uploaded();
   const device = await grant("user_a", "photo:read-album");
-  await db
-    .insert(photos)
-    .values(
-      Array.from({ length: 1000 }, () => ({
-        id: randomUUID(),
-        ownerId: "user_a",
-      })),
-    );
+  await db.insert(photos).values(
+    Array.from({ length: 1000 }, () => ({
+      id: randomUUID(),
+      ownerId: "user_a",
+    })),
+  );
   assert.equal(
     (await display.deviceAlbum(device.request, device.id)).status,
     413,
@@ -458,4 +464,259 @@ test("oversized manifest fails closed and oversized storage download is bounded"
     (await display.deviceAlbumPhoto(device.request, device.id, id)).status,
     404,
   );
+});
+
+function guest(id: string | null, storage: PhotoStore = store) {
+  return createGuestUploads(db, storage, async () => id, admins);
+}
+const aliceLinks = guest("user_a");
+const bobLinks = guest("user_b");
+const publicUploads = guest(null);
+function guestRequest(token: string, body?: BodyInit, extra: HeadersInit = {}) {
+  return new Request("https://fixture.invalid/api/guest-upload?owner=user_b", {
+    method: body ? "POST" : "HEAD",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "image/jpeg",
+      ...extra,
+    },
+    ...(body ? { body, duplex: "half" } : {}),
+  } as RequestInit & { duplex?: "half" });
+}
+
+test("only admins can create a single revocable link; store only token hashes", async () => {
+  assert.equal(await publicUploads.generateLink(), null);
+  assert.equal(await guest("ordinary").generateLink(), null);
+  assert.equal(await publicUploads.currentLink(), null);
+  assert.equal(await publicUploads.revokeLink(), false);
+  assert.deepEqual(await aliceLinks.currentLink(), { active: false });
+  const token = (await aliceLinks.generateLink())!;
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(await aliceLinks.generateLink(), null);
+  const [row] = await db.select().from(uploadLinks);
+  assert.equal(row.tokenHash, createHash("sha256").update(token).digest("hex"));
+  assert.equal(row.ownerId, "user_a");
+  const current = await aliceLinks.currentLink();
+  assert.equal(current?.active, true);
+  assert.ok(!JSON.stringify(current).includes(token));
+  assert.ok(!JSON.stringify(current).includes(row.tokenHash));
+  assert.deepEqual(await bobLinks.currentLink(), { active: false });
+  await bobLinks.revokeLink();
+  assert.equal((await publicUploads.check(guestRequest(token))).status, 204);
+  const response = await publicUploads.check(guestRequest("0".repeat(64)));
+  assert.equal(response.status, 401);
+  assert.equal(response.body, null);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+});
+
+test("guest link writes only to its own album, never grants read or device access", async () => {
+  const first = await uploaded();
+  await alice.activate(first);
+  const device = await grant("user_a", "photo:read-album");
+  const token = (await aliceLinks.generateLink())!;
+  const other = (await bobLinks.generateLink())!;
+  const jpeg = new Uint8Array(await tiny.arrayBuffer());
+  assert.equal(
+    (await publicUploads.upload(guestRequest(token, jpeg))).status,
+    204,
+  );
+  assert.equal(
+    (await publicUploads.upload(guestRequest(other, jpeg))).status,
+    204,
+  );
+  const a = (await alice.dashboard())!;
+  const b = (await bob.dashboard())!;
+  assert.equal(a.length, 2);
+  assert.equal(b.length, 1);
+  assert.equal(a.find((row) => row.isActive)?.id, first);
+  assert.equal(b[0].isActive, false);
+  assert.equal((await publicUploads.check(device.request)).status, 401);
+  assert.equal((await display.adminImage(a[0].id)).status, 403);
+  assert.equal(
+    (await display.deviceAlbum(guestRequest(token), device.id)).status,
+    401,
+  );
+  assert.equal(
+    (await display.deviceAlbumPhoto(guestRequest(token), device.id, a[0].id))
+      .status,
+    401,
+  );
+  const manifest = await display.deviceAlbum(device.request, device.id);
+  assert.deepEqual(
+    new Set((await manifest.json()).photos),
+    new Set(a.map((row) => row.id)),
+  );
+  assert.equal(
+    (await publicUploads.upload(guestRequest("f".repeat(64), jpeg))).status,
+    401,
+  );
+  assert.equal(files.size, 3);
+});
+
+test("revocation blocks previous codes and preserves today's attempt quota on replacement", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  const body = new Uint8Array(await tiny.arrayBuffer());
+  assert.equal(
+    (await publicUploads.upload(guestRequest(token, body))).status,
+    204,
+  );
+  assert.equal(await aliceLinks.revokeLink(), true);
+  assert.equal((await publicUploads.check(guestRequest(token))).status, 401);
+  assert.equal(
+    (await publicUploads.upload(guestRequest(token, body))).status,
+    401,
+  );
+  const replacement = (await aliceLinks.generateLink())!;
+  assert.notEqual(replacement, token);
+  const info = await aliceLinks.currentLink();
+  assert.ok(info?.active);
+  assert.equal(info.todayRemaining, LINK_DAILY_ATTEMPTS - 1);
+  assert.equal(info.remaining, LINK_TOTAL_ATTEMPTS);
+  assert.equal(
+    (await publicUploads.upload(guestRequest(replacement, body))).status,
+    204,
+  );
+  assert.equal(files.size, 2);
+});
+
+test("durable daily/lifetime limits serialize simultaneous uploads and reset only UTC day", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  await db
+    .update(uploadLinks)
+    .set({ attemptsDay: LINK_DAILY_ATTEMPTS - 1 })
+    .where(eq(uploadLinks.ownerId, "user_a"));
+  const body = new Uint8Array(await tiny.arrayBuffer());
+  const statuses = await Promise.all([
+    publicUploads.upload(guestRequest(token, body)),
+    publicUploads.upload(guestRequest(token, body)),
+  ]);
+  assert.deepEqual(statuses.map((r) => r.status).sort(), [204, 429]);
+  assert.equal((await publicUploads.check(guestRequest(token))).status, 429);
+  assert.equal(files.size, 1);
+  await db
+    .update(uploadLinks)
+    .set({ day: "2000-01-01", attemptsDay: LINK_DAILY_ATTEMPTS })
+    .where(eq(uploadLinks.ownerId, "user_a"));
+  assert.equal(
+    (await publicUploads.upload(guestRequest(token, body))).status,
+    204,
+  );
+  const [row] = await db.select().from(uploadLinks);
+  assert.equal(row.attemptsDay, 1);
+  await db
+    .update(uploadLinks)
+    .set({ attemptsTotal: LINK_TOTAL_ATTEMPTS })
+    .where(eq(uploadLinks.ownerId, "user_a"));
+  assert.equal(
+    (await publicUploads.upload(guestRequest(token, body))).status,
+    429,
+  );
+  assert.equal(files.size, 2);
+});
+
+test("invalid images and oversized streams never reach private storage", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  const bytes = new Uint8Array(await tiny.arrayBuffer());
+  assert.equal(
+    (
+      await publicUploads.upload(
+        guestRequest(token, bytes, { "content-type": "image/png" }),
+      )
+    ).status,
+    415,
+  );
+  assert.equal(
+    (
+      await publicUploads.upload(
+        guestRequest(token, bytes, {
+          "content-length": String(MAX_JPEG_BYTES + 1),
+        }),
+      )
+    ).status,
+    413,
+  );
+  const png = new Uint8Array(await sharp(bytes).png().toBuffer());
+  for (const bad of [
+    png,
+    new Uint8Array([0xff, 0xd8, 0xff]),
+    new Uint8Array(MAX_JPEG_BYTES + 1),
+  ]) {
+    assert.equal(
+      (await publicUploads.upload(guestRequest(token, bad))).status,
+      400,
+    );
+  }
+  assert.equal(files.size, 0);
+  const [row] = await db.select().from(uploadLinks);
+  assert.equal(row.attemptsTotal, 3);
+});
+
+test("revoke during request-body read prevents publication after reservation", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  const bytes = new Uint8Array(await tiny.arrayBuffer());
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        await aliceLinks.revokeLink();
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const reply = await publicUploads.upload(guestRequest(token, body));
+  assert.equal(reply.status, 401);
+  assert.equal(files.size, 0);
+  assert.deepEqual(await alice.dashboard(), []);
+});
+
+test("guest upload refuses an overfull owner album and compensates failed insert", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  const body = new Uint8Array(await tiny.arrayBuffer());
+  await db.insert(photos).values(
+    Array.from({ length: 1000 }, () => ({
+      id: randomUUID(),
+      ownerId: "user_a",
+    })),
+  );
+  assert.equal(
+    (await publicUploads.upload(guestRequest(token, body))).status,
+    429,
+  );
+  assert.equal(files.size, 0);
+  await client.exec("TRUNCATE private_photos");
+  await client.exec(
+    "ALTER TABLE private_photos ADD CONSTRAINT guest_insert_failure CHECK (false) NOT VALID",
+  );
+  try {
+    assert.equal(
+      (await publicUploads.upload(guestRequest(token, body))).status,
+      503,
+    );
+    assert.equal(files.size, 0);
+  } finally {
+    await client.exec(
+      "ALTER TABLE private_photos DROP CONSTRAINT guest_insert_failure",
+    );
+  }
+});
+
+test("concurrent admin and guest publication cannot overfill the frame album", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  await db
+    .insert(photos)
+    .values(
+      Array.from({ length: 999 }, () => ({
+        id: randomUUID(),
+        ownerId: "user_a",
+      })),
+    );
+  const jpeg = new Uint8Array(await tiny.arrayBuffer());
+  const [adminResult, guestResult] = await Promise.all([
+    alice.upload(tiny),
+    publicUploads.upload(guestRequest(token, jpeg)),
+  ]);
+  assert.equal(Number(adminResult) + Number(guestResult.status === 204), 1);
+  assert.equal((await alice.dashboard())!.length, 1000);
+  assert.equal(files.size, 1);
 });

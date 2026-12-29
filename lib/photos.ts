@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { devices, photos } from "@/db/schema";
 import type { PhotoStore } from "./blob";
@@ -16,7 +16,7 @@ const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
 // Only called with a generated UUID or the result of an owner-scoped DB query.
-function pathFor(owner: string, id: string) {
+export function pathFor(owner: string, id: string) {
   return `photos/${hash(owner)}/${id}.jpg`;
 }
 
@@ -148,15 +148,28 @@ export function createPhotos(
       if (!jpeg) return false;
       const id = randomUUID();
       const path = pathFor(owner, id);
-      await store.put(path, jpeg);
+      let stored = false;
       try {
-        await db.insert(photos).values({ id, ownerId: owner });
+        return await db.transaction(async (tx) => {
+          // Serialize uploads for this owner with guest publication.
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtextextended(${owner}, 0))`,
+          );
+          const [{ total }] = await tx
+            .select({ total: count() })
+            .from(photos)
+            .where(eq(photos.ownerId, owner));
+          if (total >= MAX_ALBUM_PHOTOS) return false;
+          await store.put(path, jpeg);
+          stored = true;
+          await tx.insert(photos).values({ id, ownerId: owner });
+          return true;
+        });
       } catch (error) {
         // Compensate only for our own successful write at this fresh path.
-        await store.delete(path);
+        if (stored) await store.delete(path);
         throw error;
       }
-      return true;
     },
 
     async activate(id: string) {

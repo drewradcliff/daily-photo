@@ -1,5 +1,7 @@
 import { UserButton } from "@clerk/nextjs";
 import UploadButton from "@/components/upload-button";
+import ShareUploadLink from "@/components/share-upload-link";
+import { PHOTO_ASPECT } from "@/lib/image-limits";
 import NextImage from "next/image";
 import { photoService } from "@/lib/server";
 import DropdownButton from "@/components/dropdown-button";
@@ -15,7 +17,12 @@ export default async function Home() {
       <header className="flex w-full max-w-5xl items-center justify-between">
         <p className="text-xl sm:text-base">daily photo</p>
         <div className="flex gap-6">
-          {data && <UploadButton />}
+          {data && (
+            <>
+              <ShareUploadLink />
+              <UploadButton />
+            </>
+          )}
           <UserButton />
         </div>
       </header>
@@ -26,12 +33,12 @@ export default async function Home() {
           {data.map(({ id, isActive }) => (
             <div key={id} className="relative w-72">
               <DropdownButton imageId={id} />
-              <AspectRatio ratio={3 / 4}>
+              <AspectRatio ratio={PHOTO_ASPECT}>
                 <NextImage
                   src={`/api/images/${id}`}
                   alt="Image"
                   className={cn([
-                    "rounded-md object-cover",
+                    "rounded-md bg-white object-contain",
                     isActive && "p-[1px] ring-4 ring-blue-500",
                   ])}
                   fill
