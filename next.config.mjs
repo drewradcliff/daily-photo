@@ -5,15 +5,17 @@ const nextConfig = {
   // Private images need the viewer's session and must bypass the optimizer cache.
   images: { unoptimized: true },
   async headers() {
+    const noindex = { key: "X-Robots-Tag", value: "noindex, nofollow" };
     return [
-      {
-        source: "/upload",
+      ...["/upload", "/album"].map((source) => ({
+        source,
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },
           { key: "Cache-Control", value: "private, no-store" },
-          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          noindex,
         ],
-      },
+      })),
+      { source: "/api/guest-album/:path*", headers: [noindex] },
     ];
   },
 };

@@ -47,15 +47,20 @@ export const devices = pgTable("photo_devices", {
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
 });
 
-// One explicitly revocable, upload-only link per owner. Tokens are never stored.
-export const uploadLinks = pgTable("photo_upload_links", {
-  ownerId: text("owner_id").primaryKey(),
-  tokenHash: text("token_hash").notNull().unique(),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-  revokedAt: timestamp("revoked_at", { withTimezone: true }),
-  attemptsTotal: integer("attempts_total").notNull().default(0),
-  day: text("day").notNull(),
-  attemptsDay: integer("attempts_day").notNull().default(0),
-});
+// One explicitly revocable link per owner in each table. Tokens are never stored.
+const linkTable = (name: string) =>
+  pgTable(name, {
+    ownerId: text("owner_id").primaryKey(),
+    tokenHash: text("token_hash").notNull().unique(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    attemptsTotal: integer("attempts_total").notNull().default(0),
+    day: text("day").notNull(),
+    attemptsDay: integer("attempts_day").notNull().default(0),
+  });
+
+// The table is the scope: upload-only links can never become family links.
+export const uploadLinks = linkTable("photo_upload_links");
+export const familyLinks = linkTable("photo_family_links");

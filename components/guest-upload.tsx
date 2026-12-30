@@ -3,7 +3,7 @@
 import { CheckCircle2, ImagePlus, Loader } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import PhotoPicker from "./photo-picker";
-import { LINK_TOKEN_PATTERN } from "@/lib/upload-link-limits";
+import { linkFetch, linkUpload, takeLinkToken } from "@/lib/link-client";
 
 type Status = "checking" | "ready" | "invalid" | "limited" | "error";
 
@@ -20,31 +20,16 @@ export default function GuestUpload() {
   const [success, setSuccess] = useState(false);
 
   useEffect(() => {
-    if (token.current === null) {
-      token.current = window.location.hash.slice(1);
-      // Fragments never reach the server. Remove the capability from the
-      // address bar/history after reading it; re-scan the QR after a reload.
-      if (window.location.hash) {
-        window.history.replaceState(
-          window.history.state,
-          "",
-          window.location.pathname,
-        );
-      }
-    }
+    token.current ??= takeLinkToken();
     const controller = new AbortController();
     const value = token.current;
-    if (!LINK_TOKEN_PATTERN.test(value)) {
+    if (!value) {
       queueMicrotask(() => {
         if (!controller.signal.aborted) setStatus("invalid");
       });
     } else {
-      fetch("/api/guest-upload", {
+      linkFetch("/api/guest-upload", value, {
         method: "HEAD",
-        headers: { authorization: `Bearer ${value}` },
-        credentials: "omit",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
         signal: controller.signal,
       })
         .then((response) => setStatus(stateFor(response.status)))
@@ -55,30 +40,8 @@ export default function GuestUpload() {
     return () => controller.abort();
   }, []);
 
-  async function upload(file: File) {
-    const response = await fetch("/api/guest-upload", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token.current}`,
-        "content-type": "image/jpeg",
-      },
-      body: file,
-      credentials: "omit",
-      cache: "no-store",
-      referrerPolicy: "no-referrer",
-    });
-    if (response.status === 204) return null;
-    if (response.status === 401)
-      return "This upload link is no longer available.";
-    if (response.status === 429)
-      return "The upload limit has been reached. Try again tomorrow or ask the frame owner.";
-    if (
-      response.status === 400 ||
-      response.status === 413 ||
-      response.status === 415
-    )
-      return "Choose a smaller or different photo.";
-    return "Couldn't upload your photo. Please try again.";
+  function upload(file: File) {
+    return linkUpload("/api/guest-upload", token.current ?? "", file);
   }
 
   return (
@@ -137,8 +100,8 @@ export default function GuestUpload() {
             onSuccess={() => setSuccess(true)}
           />
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Your photo is added to the private album and can appear on the
-            display.
+            Your photo can appear on the frame and is visible to anyone the
+            owner gives album access to.
           </p>
         </>
       )}

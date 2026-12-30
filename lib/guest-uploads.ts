@@ -67,6 +67,8 @@ export function createGuestUploads(
   store: PhotoStore,
   sessionUser: () => Promise<string | null>,
   adminIds: ReadonlySet<string>,
+  // Fixed per service instance, never chosen by a request.
+  links: typeof uploadLinks = uploadLinks,
 ) {
   async function admin() {
     const id = await sessionUser();
@@ -74,13 +76,10 @@ export function createGuestUploads(
   }
 
   function activeHash(digest: string) {
-    return and(
-      eq(uploadLinks.tokenHash, digest),
-      isNull(uploadLinks.revokedAt),
-    );
+    return and(eq(links.tokenHash, digest), isNull(links.revokedAt));
   }
 
-  function available(row: typeof uploadLinks.$inferSelect) {
+  function available(row: typeof links.$inferSelect) {
     return (
       row.attemptsTotal < LINK_TOTAL_ATTEMPTS &&
       (row.day !== utcDay() || row.attemptsDay < LINK_DAILY_ATTEMPTS)
@@ -93,10 +92,8 @@ export function createGuestUploads(
       if (!owner) return null;
       const [link] = await db
         .select()
-        .from(uploadLinks)
-        .where(
-          and(eq(uploadLinks.ownerId, owner), isNull(uploadLinks.revokedAt)),
-        );
+        .from(links)
+        .where(and(eq(links.ownerId, owner), isNull(links.revokedAt)));
       if (!link) return { active: false as const };
       // Never return the hash, owner or device credentials.
       return {
@@ -118,14 +115,14 @@ export function createGuestUploads(
       return db.transaction(async (tx) => {
         const [existing] = await tx
           .select()
-          .from(uploadLinks)
-          .where(eq(uploadLinks.ownerId, owner))
+          .from(links)
+          .where(eq(links.ownerId, owner))
           .for("update");
         if (existing && !existing.revokedAt) return null;
         if (existing) {
           // Revoking/replacing never resets today's owner-level quota.
           await tx
-            .update(uploadLinks)
+            .update(links)
             .set({
               tokenHash: digest,
               revokedAt: null,
@@ -134,13 +131,13 @@ export function createGuestUploads(
               day: utcDay(),
               attemptsDay: existing.day === utcDay() ? existing.attemptsDay : 0,
             })
-            .where(eq(uploadLinks.ownerId, owner));
+            .where(eq(links.ownerId, owner));
         } else {
           const [inserted] = await tx
-            .insert(uploadLinks)
+            .insert(links)
             .values({ ownerId: owner, tokenHash: digest, day: utcDay() })
-            .onConflictDoNothing({ target: uploadLinks.ownerId })
-            .returning({ ownerId: uploadLinks.ownerId });
+            .onConflictDoNothing({ target: links.ownerId })
+            .returning({ ownerId: links.ownerId });
           if (!inserted) return null;
         }
         return token;
@@ -151,11 +148,9 @@ export function createGuestUploads(
       const owner = await admin();
       if (!owner) return false;
       await db
-        .update(uploadLinks)
+        .update(links)
         .set({ revokedAt: new Date() })
-        .where(
-          and(eq(uploadLinks.ownerId, owner), isNull(uploadLinks.revokedAt)),
-        );
+        .where(and(eq(links.ownerId, owner), isNull(links.revokedAt)));
       return true;
     },
 
@@ -163,10 +158,7 @@ export function createGuestUploads(
       const digest = tokenFrom(request);
       if (!digest) return result(401);
       try {
-        const [link] = await db
-          .select()
-          .from(uploadLinks)
-          .where(activeHash(digest));
+        const [link] = await db.select().from(links).where(activeHash(digest));
         if (!link || !adminIds.has(link.ownerId)) return result(401);
         return result(available(link) ? 204 : 429);
       } catch {
@@ -192,7 +184,7 @@ export function createGuestUploads(
         const reservation = await db.transaction(async (tx) => {
           const [link] = await tx
             .select()
-            .from(uploadLinks)
+            .from(links)
             .where(activeHash(digest))
             .for("update");
           if (!link || !adminIds.has(link.ownerId))
@@ -200,13 +192,13 @@ export function createGuestUploads(
           if (!available(link)) return { status: 429 as const };
           const today = utcDay();
           await tx
-            .update(uploadLinks)
+            .update(links)
             .set({
               day: today,
               attemptsDay: (link.day === today ? link.attemptsDay : 0) + 1,
               attemptsTotal: link.attemptsTotal + 1,
             })
-            .where(eq(uploadLinks.ownerId, link.ownerId));
+            .where(eq(links.ownerId, link.ownerId));
           return { status: 204 as const, owner: link.ownerId };
         });
         if (reservation.status !== 204) return result(reservation.status);
@@ -223,7 +215,7 @@ export function createGuestUploads(
           const status = await db.transaction(async (tx) => {
             const [link] = await tx
               .select()
-              .from(uploadLinks)
+              .from(links)
               .where(activeHash(digest))
               .for("update");
             if (!link || link.ownerId !== owner || !adminIds.has(owner))

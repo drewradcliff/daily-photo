@@ -2,7 +2,7 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { devices, photos } from "@/db/schema";
+import { devices, familyLinks, photos } from "@/db/schema";
 import type { PhotoStore } from "./blob";
 import { validatedJpeg } from "./jpeg";
 import { MAX_JPEG_BYTES } from "./image-limits";
@@ -26,6 +26,7 @@ function ownedPhoto(owner: string, id: string) {
 
 const privateHeaders = {
   "Cache-Control": "private, no-store",
+  "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "Cross-Origin-Resource-Policy": "same-origin",
 };
@@ -97,6 +98,34 @@ export function createPhotos(
     )
       return null;
     return grant;
+  }
+
+  // Reads only family grants, so upload-only links and device tokens fail here.
+  async function familyOwner(request: Request) {
+    const token = /^Bearer ([0-9a-f]{64})$/.exec(
+      request.headers.get("authorization") ?? "",
+    )?.[1];
+    if (!token) return null;
+    const [link] = await db
+      .select({ owner: familyLinks.ownerId })
+      .from(familyLinks)
+      .where(
+        and(
+          eq(familyLinks.tokenHash, hash(token)),
+          isNull(familyLinks.revokedAt),
+        ),
+      );
+    return link && adminIds.has(link.owner) ? link.owner : null;
+  }
+
+  async function ownedJpeg(owner: string, id: string) {
+    if (!isId(id)) return denied(404);
+    const [photo] = await db
+      .select({ id: photos.id })
+      .from(photos)
+      .where(ownedPhoto(owner, id));
+    if (!photo) return denied(404);
+    return albumJpeg(owner, photo.id);
   }
 
   // Download only one immutable, owner-scoped JPEG per request. Limit buffering
@@ -264,13 +293,32 @@ export function createPhotos(
         const grant = await deviceGrant(request, deviceId);
         if (!grant) return denied(401);
         if (grant.scope !== "photo:read-album") return denied(403);
-        if (!isId(photoId)) return denied(404);
-        const [photo] = await db
-          .select({ id: photos.id })
-          .from(photos)
-          .where(ownedPhoto(grant.owner, photoId));
-        if (!photo) return denied(404);
-        return await albumJpeg(grant.owner, photo.id);
+        return await ownedJpeg(grant.owner, photoId);
+      } catch {
+        return denied(503);
+      }
+    },
+
+    async familyAlbum(request: Request) {
+      try {
+        const owner = await familyOwner(request);
+        if (!owner) return denied(401);
+        const { rows } = await rotation(owner, true);
+        if (rows.length > MAX_ALBUM_PHOTOS) return denied(413);
+        return Response.json(
+          { photos: rows.map(({ id }) => id).reverse() },
+          { headers: privateHeaders },
+        );
+      } catch {
+        return denied(503);
+      }
+    },
+
+    async familyPhoto(request: Request, photoId: string) {
+      try {
+        const owner = await familyOwner(request);
+        if (!owner) return denied(401);
+        return await ownedJpeg(owner, photoId);
       } catch {
         return denied(503);
       }

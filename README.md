@@ -80,3 +80,43 @@ per-link quota because they cannot identify a valid link.
 Rollout: test migration in an isolated test database, deploy a preview with
 fixture credentials/data, then apply the production migration and deploy after
 approval. Print the QR from the production site, not a protected preview.
+
+## Family album link
+
+The dashboard's **Family album** control generates a separate link that shows the
+whole album and lets people add to it, with no sign-in. **Anyone with this link
+can view every photo**, including ones added later, so send it only to people
+you trust. **Upload only** still makes upload-only links.
+
+| Link | Page | API | View photos | Add photos | Activate/delete |
+| --- | --- | --- | --- | --- | --- |
+| Upload-only | `/upload#…` | `/api/guest-upload` | No | Yes | No |
+| Family | `/album#…` | `/api/guest-album` | Yes | Yes | No |
+
+Each link type has its own table, and its endpoints read only that table. An
+upload-only link gets no family access, and neither link works on device or
+admin routes. Each owner can have one active link of each type. To replace a
+link, revoke it and generate another; the other type is unaffected. Only the
+hash is stored, so save the link or QR when it is generated.
+
+- `GET /api/guest-album` returns `{"photos":["<uuid>"]}`, newest first.
+- `GET /api/guest-album/<photo-uuid>` returns one private JPEG.
+- `POST /api/guest-album` adds a JPEG under the guest upload rules above.
+
+Every request needs the Bearer token and rechecks revocation and the admin
+allowlist. Responses are not cacheable and contain no owner, uploader or storage
+details. The page removes the token from the address bar and keeps it only in
+memory, so a reload needs the original link. It loads eight photos at a time.
+Revoking stops new requests but cannot recall photos someone already saved or
+has open.
+
+Family uploads have their own limits of 50 attempts per UTC day and 500 per
+link, separate from the upload-only link. The 1,000-photo album limit is shared;
+albums already over it return 413 and cannot be viewed through the link. Viewing
+has no per-link limit, so revoke a link that spreads too widely.
+
+Test in an isolated database first. For rollout, apply the additive
+`db/family-links.sql` after `db/upload-links.sql`, then deploy. Until the
+migration runs, family requests with a well-formed token return 503.
+Upload-only links, devices and the dashboard keep working. Generate the
+shareable link from the production site after deployment.

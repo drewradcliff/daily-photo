@@ -1,6 +1,7 @@
 import "server-only";
 import { auth } from "@clerk/nextjs/server";
 import { db } from "@/db";
+import { familyLinks } from "@/db/schema";
 import { privateBlob } from "./blob";
 import { createPhotos } from "./photos";
 import { createGuestUploads } from "./guest-uploads";
@@ -22,4 +23,11 @@ export const guestService = createGuestUploads(
   privateBlob,
   sessionUser,
   admins,
+);
+export const familyService = createGuestUploads(
+  db,
+  privateBlob,
+  sessionUser,
+  admins,
+  familyLinks,
 );

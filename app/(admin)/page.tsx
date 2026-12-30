@@ -1,6 +1,9 @@
 import { UserButton } from "@clerk/nextjs";
 import UploadButton from "@/components/upload-button";
-import ShareUploadLink from "@/components/share-upload-link";
+import {
+  ShareFamilyLink,
+  ShareUploadLink,
+} from "@/components/share-upload-link";
 import { PHOTO_ASPECT } from "@/lib/image-limits";
 import NextImage from "next/image";
 import { photoService } from "@/lib/server";
@@ -14,15 +17,16 @@ export default async function Home() {
 
   return (
     <>
-      <header className="flex w-full max-w-5xl items-center justify-between">
-        <p className="text-xl sm:text-base">daily photo</p>
+      <header className="flex w-full max-w-5xl flex-wrap items-center gap-x-6 gap-y-3">
+        <p className="mr-auto text-xl sm:text-base">daily photo</p>
+        {data && (
+          <div className="order-last flex w-full justify-between gap-3 sm:order-none sm:w-auto sm:gap-6">
+            <ShareFamilyLink />
+            <ShareUploadLink />
+          </div>
+        )}
         <div className="flex gap-6">
-          {data && (
-            <>
-              <ShareUploadLink />
-              <UploadButton />
-            </>
-          )}
+          {data && <UploadButton />}
           <UserButton />
         </div>
       </header>
