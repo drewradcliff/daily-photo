@@ -1,6 +1,6 @@
 "use server";
 
-import { guestService } from "@/lib/server";
+import { familyService, guestService } from "@/lib/server";
 
 export async function getUploadLink() {
   try {
@@ -21,6 +21,30 @@ export async function generateUploadLink() {
 export async function revokeUploadLink() {
   try {
     return await guestService.revokeLink();
+  } catch {
+    return false;
+  }
+}
+
+export async function getFamilyLink() {
+  try {
+    return await familyService.currentLink();
+  } catch {
+    return null;
+  }
+}
+
+export async function generateFamilyLink() {
+  try {
+    return await familyService.generateLink();
+  } catch {
+    return null;
+  }
+}
+
+export async function revokeFamilyLink() {
+  try {
+    return await familyService.revokeLink();
   } catch {
     return false;
   }

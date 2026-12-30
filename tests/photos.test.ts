@@ -6,7 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import sharp from "sharp";
-import { devices, photos, uploadLinks } from "@/db/schema";
+import { devices, familyLinks, photos, uploadLinks } from "@/db/schema";
 import { createGuestUploads } from "@/lib/guest-uploads";
 import {
   LINK_DAILY_ATTEMPTS,
@@ -100,6 +100,7 @@ before(async () => {
   );
   await client.exec(readFileSync("db/private-photos.sql", "utf8"));
   await client.exec(readFileSync("db/upload-links.sql", "utf8"));
+  await client.exec(readFileSync("db/family-links.sql", "utf8"));
   tiny = jpegFile(
     await sharp({
       create: { width: 3, height: 4, channels: 3, background: "blue" },
@@ -110,7 +111,7 @@ before(async () => {
 });
 beforeEach(async () => {
   await client.exec(
-    "TRUNCATE private_photos, photo_devices, photo_upload_links",
+    "TRUNCATE private_photos, photo_devices, photo_upload_links, photo_family_links",
   );
   files.clear();
   calls.length = 0;
@@ -719,4 +720,175 @@ test("concurrent admin and guest publication cannot overfill the frame album", a
   assert.equal(Number(adminResult) + Number(guestResult.status === 204), 1);
   assert.equal((await alice.dashboard())!.length, 1000);
   assert.equal(files.size, 1);
+});
+
+function family(id: string | null, allowed = admins) {
+  return createGuestUploads(db, store, async () => id, allowed, familyLinks);
+}
+const ownerLinks = family("user_a");
+const visitor = family(null);
+
+function albumRequest(token?: string, body?: BodyInit) {
+  return new Request("https://fixture.invalid/api/guest-album?owner=user_b", {
+    method: body ? "POST" : "GET",
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      "content-type": "image/jpeg",
+    },
+    body,
+  });
+}
+
+test("only a current family grant can list, fetch bytes or contribute through the album", async () => {
+  const id = await uploaded();
+  for (const denied of [visitor, family("ordinary")]) {
+    assert.equal(await denied.generateLink(), null);
+    assert.equal(await denied.revokeLink(), false);
+    assert.equal(await denied.currentLink(), null);
+  }
+  const uploadOnly = (await aliceLinks.generateLink())!;
+  const token = (await ownerLinks.generateLink())!;
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(await ownerLinks.generateLink(), null);
+  const [row] = await db.select().from(familyLinks);
+  assert.equal(row.tokenHash, createHash("sha256").update(token).digest("hex"));
+  assert.equal(JSON.stringify(row).includes(token), false);
+  assert.equal((await publicUploads.check(albumRequest(token))).status, 401);
+  const device = await grant("user_a", "photo:read-album");
+  assert.equal(
+    (await display.deviceAlbum(albumRequest(token), device.id)).status,
+    401,
+  );
+  assert.equal((await display.familyAlbum(device.request)).status, 401);
+  assert.equal((await display.familyPhoto(device.request, id)).status, 401);
+
+  async function checkDenied(value?: string) {
+    for (const response of [
+      await display.familyAlbum(albumRequest(value)),
+      await display.familyPhoto(albumRequest(value), id),
+      await visitor.upload(albumRequest(value, tiny)),
+    ]) {
+      assert.equal(response.status, 401);
+      assert.equal(response.body, null);
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+    }
+  }
+  for (const value of [
+    undefined,
+    "invalid",
+    "0".repeat(64),
+    row.tokenHash,
+    uploadOnly,
+  ])
+    await checkDenied(value);
+
+  const removed = new Set(["user_b"]);
+  const restricted = createPhotos(db, store, async () => null, removed);
+  assert.equal((await restricted.familyAlbum(albumRequest(token))).status, 401);
+  assert.equal(
+    (await restricted.familyPhoto(albumRequest(token), id)).status,
+    401,
+  );
+  assert.equal(
+    (await family(null, removed).upload(albumRequest(token, tiny))).status,
+    401,
+  );
+  await family("user_b").revokeLink();
+  assert.equal((await display.familyAlbum(albumRequest(token))).status, 200);
+  await ownerLinks.revokeLink();
+  await checkDenied(token);
+  const next = (await ownerLinks.generateLink())!;
+  assert.notEqual(token, next);
+  await checkDenied(token);
+  assert.deepEqual(calls, ["put"]);
+  await checkJpeg(await display.familyPhoto(albumRequest(next), id), id);
+  assert.equal(
+    (await publicUploads.upload(guestRequest(uploadOnly, tiny))).status,
+    204,
+  );
+});
+
+test("family reads and uploads use only the grant owner, with no activation or guest metadata", async () => {
+  const foreign = await uploaded(bob);
+  const token = (await ownerLinks.generateLink())!;
+  const request = albumRequest(token);
+  const manifest = async () => {
+    const response = await display.familyAlbum(request);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("location"), null);
+    return response.json();
+  };
+  assert.deepEqual(await manifest(), { photos: [] });
+  const first = await uploaded();
+  await alice.activate(first);
+  calls.length = 0;
+  assert.deepEqual(await manifest(), { photos: [first] });
+  for (const id of [foreign, randomUUID(), "../secret"]) {
+    const result = await display.familyPhoto(request, id);
+    assert.equal(result.status, 404);
+    assert.equal(result.body, null);
+  }
+  assert.deepEqual(calls, []);
+  await checkJpeg(await display.familyPhoto(request, first), first);
+  const upload = await visitor.upload(albumRequest(token, tiny));
+  assert.equal(upload.status, 204);
+  assert.equal(upload.body, null);
+  const added = (await alice.dashboard())![1].id;
+  assert.deepEqual(await manifest(), { photos: [added, first] });
+  await checkJpeg(await display.familyPhoto(request, added), added);
+  assert.equal(await display.remove(added), false);
+  assert.equal(await display.activate(added), false);
+  assert.deepEqual(await alice.dashboard(), [
+    { id: first, isActive: true },
+    { id: added, isActive: false },
+  ]);
+  assert.deepEqual(await bob.dashboard(), [{ id: foreign, isActive: false }]);
+  await alice.remove(first);
+  assert.equal((await display.familyPhoto(request, first)).status, 404);
+  assert.deepEqual(await manifest(), { photos: [added] });
+});
+
+test("family upload limits survive rotation without blocking viewing or changing upload-only quotas", async () => {
+  const id = await uploaded();
+  const token = (await ownerLinks.generateLink())!;
+  await aliceLinks.generateLink();
+  await db.update(familyLinks).set({ attemptsDay: LINK_DAILY_ATTEMPTS - 1 });
+  assert.equal(
+    (await visitor.upload(albumRequest(token, "corrupt"))).status,
+    400,
+  );
+  await ownerLinks.revokeLink();
+  const next = (await ownerLinks.generateLink())!;
+  assert.equal((await visitor.upload(albumRequest(next, tiny))).status, 429);
+  assert.equal((await display.familyAlbum(albumRequest(next))).status, 200);
+  await checkJpeg(await display.familyPhoto(albumRequest(next), id), id);
+  assert.deepEqual(calls, ["put", "get"]);
+  const [original] = await db.select().from(uploadLinks);
+  assert.equal(original.attemptsDay, 0);
+});
+
+test("missing family migration fails closed and leaves existing links working", async () => {
+  const token = (await aliceLinks.generateLink())!;
+  await client.exec(
+    "ALTER TABLE photo_family_links RENAME TO pending_migration",
+  );
+  try {
+    const request = albumRequest(token);
+    assert.equal((await display.familyAlbum(request)).status, 503);
+    assert.equal(
+      (await display.familyPhoto(request, randomUUID())).status,
+      503,
+    );
+    assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 503);
+    assert.equal(
+      (await publicUploads.upload(guestRequest(token, tiny))).status,
+      204,
+    );
+    assert.equal((await alice.dashboard())?.length, 1);
+  } finally {
+    await client.exec(
+      "ALTER TABLE pending_migration RENAME TO photo_family_links",
+    );
+  }
 });

@@ -1,13 +1,17 @@
 "use client";
 
-import { Copy, Download, QrCode } from "lucide-react";
+import { Copy, Download, Images, QrCode } from "lucide-react";
 import QRCode from "react-qr-code";
 import { useRef, useState } from "react";
 import {
+  generateFamilyLink,
   generateUploadLink,
+  getFamilyLink,
   getUploadLink,
+  revokeFamilyLink,
   revokeUploadLink,
 } from "@/app/share-actions";
+import { linkFetch } from "@/lib/link-client";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -24,7 +28,47 @@ import {
 
 type LinkState = Awaited<ReturnType<typeof getUploadLink>>;
 
-export default function ShareUploadLink() {
+const uploadLink = {
+  get: getUploadLink,
+  generate: generateUploadLink,
+  revoke: revokeUploadLink,
+  api: "/api/guest-upload",
+  page: "/upload",
+  file: "daily-photo-upload-qr.png",
+  icon: QrCode,
+  button: "Upload only",
+  name: "upload link",
+  active: "An upload link",
+  title: "Share an upload-only link",
+  description:
+    "Anyone with this QR code or link can add photos, without signing in. They cannot see your album.",
+};
+
+const familyLink: typeof uploadLink = {
+  get: getFamilyLink,
+  generate: generateFamilyLink,
+  revoke: revokeFamilyLink,
+  api: "/api/guest-album",
+  page: "/album",
+  file: "daily-photo-family-qr.png",
+  icon: Images,
+  button: "Family album",
+  name: "family album link",
+  active: "A family album link",
+  title: "Share the family album",
+  description:
+    "Anyone with this link can view all current and future photos and add their own without signing in. Share it only with people you trust.",
+};
+
+export function ShareUploadLink() {
+  return <ShareLink kind={uploadLink} />;
+}
+
+export function ShareFamilyLink() {
+  return <ShareLink kind={familyLink} />;
+}
+
+function ShareLink({ kind }: { kind: typeof uploadLink }) {
   const [link, setLink] = useState<LinkState>(null);
   const [url, setUrl] = useState("");
   const [open, setOpen] = useState(false);
@@ -36,19 +80,17 @@ export default function ShareUploadLink() {
   async function refresh() {
     setBusy(true);
     try {
-      const next = await getUploadLink();
+      const next = await kind.get();
       setLink(next);
       if (!next?.active) setUrl("");
       if (next?.active && url) {
         // A second dashboard tab may have revoked/replaced this in-memory QR.
         try {
-          const response = await fetch("/api/guest-upload", {
-            method: "HEAD",
-            headers: { authorization: `Bearer ${new URL(url).hash.slice(1)}` },
-            credentials: "omit",
-            cache: "no-store",
-            referrerPolicy: "no-referrer",
-          });
+          const response = await linkFetch(
+            kind.api,
+            new URL(url).hash.slice(1),
+            { method: "HEAD" },
+          );
           if (response.status === 401) setUrl("");
         } catch {
           /* Preserve the already-generated URL during a transient outage. */
@@ -65,10 +107,10 @@ export default function ShareUploadLink() {
     setBusy(true);
     setNote("");
     try {
-      const token = await generateUploadLink();
-      if (token) setUrl(`${window.location.origin}/upload#${token}`);
+      const token = await kind.generate();
+      if (token) setUrl(`${window.location.origin}${kind.page}#${token}`);
       else setNote("Couldn't create the link. Check if one is already active.");
-      setLink(await getUploadLink());
+      setLink(await kind.get());
     } catch {
       setNote("Couldn't create the link. Reopen sharing to check its status.");
     } finally {
@@ -80,10 +122,10 @@ export default function ShareUploadLink() {
     setBusy(true);
     setNote("");
     try {
-      if (await revokeUploadLink()) {
+      if (await kind.revoke()) {
         setUrl("");
         setConfirmRevoke(false);
-        setLink(await getUploadLink());
+        setLink(await kind.get());
         setNote("Link revoked. The old printed QR code no longer works.");
       } else setNote("Couldn't revoke the link. Try again.");
     } catch {
@@ -128,10 +170,10 @@ export default function ShareUploadLink() {
       context.drawImage(image, 64, 64, 512, 512);
       const a = document.createElement("a");
       a.href = canvas.toDataURL("image/png");
-      a.download = "daily-photo-upload-qr.png";
+      a.download = kind.file;
       a.click();
     } catch {
-      setNote("Couldn't save the QR code. Copy the upload link instead.");
+      setNote("Couldn't save the QR code. Copy the link instead.");
     } finally {
       URL.revokeObjectURL(objectURL);
     }
@@ -151,21 +193,18 @@ export default function ShareUploadLink() {
     >
       <DialogTrigger asChild>
         <button
-          aria-label="Share photo upload link"
-          title="Share photo upload link"
-          className="flex items-center gap-2 text-sm font-medium hover:text-stone-500"
+          aria-label={`Share ${kind.name}`}
+          title={`Share ${kind.name}`}
+          className="flex min-h-11 items-center gap-2 text-sm font-medium hover:text-stone-500"
         >
-          <QrCode size={20} aria-hidden />{" "}
-          <span className="hidden sm:inline">Share</span>
+          <kind.icon size={20} aria-hidden />
+          {kind.button}
         </button>
       </DialogTrigger>
       <DialogContent className="max-h-[90dvh] overflow-auto">
         <DialogHeader>
-          <DialogTitle>Share the frame</DialogTitle>
-          <DialogDescription>
-            Anyone with this QR code or link can add photos, without signing in.
-            They cannot see your album.
-          </DialogDescription>
+          <DialogTitle>{kind.title}</DialogTitle>
+          <DialogDescription>{kind.description}</DialogDescription>
         </DialogHeader>
         {busy && (
           <p role="status" className="text-sm">
@@ -178,7 +217,7 @@ export default function ShareUploadLink() {
           </p>
         )}
         {!busy && link?.active === false && (
-          <Button onClick={generate}>Generate upload QR code</Button>
+          <Button onClick={generate}>Generate {kind.name}</Button>
         )}
         {link?.active && (
           <>
@@ -192,7 +231,7 @@ export default function ShareUploadLink() {
                     value={url}
                     size={192}
                     level="M"
-                    aria-label="Photo upload QR code"
+                    aria-label={`QR code for ${kind.name}`}
                   />
                 </div>
                 <p className="text-center text-xs text-muted-foreground">
@@ -200,7 +239,7 @@ export default function ShareUploadLink() {
                   only in this session.
                 </p>
                 <input
-                  aria-label="Upload link"
+                  aria-label={`Generated ${kind.name}`}
                   readOnly
                   value={url}
                   className="w-full rounded-md border bg-background p-2 text-sm"
@@ -217,7 +256,7 @@ export default function ShareUploadLink() {
               </>
             ) : (
               <p className="rounded-lg bg-secondary p-3 text-sm">
-                An upload link is active. Use the QR code or link you saved when
+                {kind.active} is active. Use the QR code or link you saved when
                 generating it. To make a replacement, revoke this one first.
               </p>
             )}
