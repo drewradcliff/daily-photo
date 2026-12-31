@@ -63,8 +63,9 @@ The capability is a random 32-byte token in the URL fragment (`/upload#…`),
 not a query string or path. The guest page removes the fragment after reading
 it and sends it only as a Bearer header to the same-origin upload endpoint.
 The guest page needs no Clerk session; no third-party QR renderer is used.
-Reloading a guest page requires re-scanning the QR. Guest uploads use the
-same private JPEG validation/storage and 3:5 portrait crop as admin uploads.
+Reloading the upload-only page requires reopening the original link. Guest
+uploads use the same private JPEG validation/storage and 3:5 portrait crop
+as admin uploads.
 New photos join the existing album rotation; Set Active behavior is unchanged.
 
 There are durable per-link limits of 50 authorized upload attempts per UTC day
@@ -108,8 +109,11 @@ hash is stored, so save the link or QR when it is generated.
 
 Every request needs the Bearer token and rechecks revocation and the admin
 allowlist. Responses are not cacheable and contain no owner, uploader or storage
-details. The page removes the token from the address bar and keeps it only in
-memory, so a reload needs the original link. It loads eight photos at a time.
+details. The family page keeps `/album#…` in the address bar so refreshing
+and copying the link work. **Treat the full URL and browser history as private.**
+The fragment stays out of HTTP URLs. The app sends the token only in same-origin
+Bearer headers and never saves it to cookies, localStorage or sessionStorage. Keep analytics
+and third-party scripts off this route. It loads eight photos at a time.
 Revoking stops new requests but cannot recall photos someone already saved or
 has open.
 

@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkFetch, linkUpload, takeLinkToken } from "@/lib/link-client";
+import {
+  linkFetch,
+  linkUpload,
+  readLinkToken,
+  takeLinkToken,
+} from "@/lib/link-client";
 
-test("strip the fragment and send credentials only in same-origin Bearer headers", async (t) => {
+test("family links survive refresh and copying while upload-only links clear the fragment", (t) => {
   const token = "a".repeat(64);
   const location = new URL(`https://fixture.invalid/album#${token}`);
   const history = {
@@ -18,10 +23,24 @@ test("strip the fragment and send credentials only in same-origin Bearer headers
   t.after(() => {
     Reflect.deleteProperty(globalThis, "window");
   });
-  assert.equal(takeLinkToken(), token);
-  assert.equal(location.href, "https://fixture.invalid/album");
-  assert.equal(takeLinkToken(), "");
+  assert.equal(readLinkToken(), token);
+  assert.equal(location.href, `https://fixture.invalid/album#${token}`);
+  assert.equal(readLinkToken(), token);
+  location.hash = "b".repeat(64);
+  assert.equal(readLinkToken(), "b".repeat(64));
+  for (const hash of ["", "invalid", token + "x", token.toUpperCase()]) {
+    location.href = `https://fixture.invalid/album?token=${token}#${hash}`;
+    assert.equal(readLinkToken(), "");
+  }
 
+  location.href = `https://fixture.invalid/upload#${token}`;
+  assert.equal(takeLinkToken(), token);
+  assert.equal(location.href, "https://fixture.invalid/upload");
+  assert.equal(takeLinkToken(), "");
+});
+
+test("send credentials only in same-origin Bearer headers", async (t) => {
+  const token = "a".repeat(64);
   const api = "/api/guest-album";
   const send = t.mock.method(
     globalThis,

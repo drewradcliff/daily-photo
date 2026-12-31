@@ -1,9 +1,14 @@
 import { LINK_TOKEN_PATTERN } from "./upload-link-limits";
 
-// Fragments never reach the server. Remove the capability from the address
-// bar/history after reading it; the original link is needed after a reload.
-export function takeLinkToken() {
+// Family links stay shareable across refreshes. Never read a query or path token.
+export function readLinkToken() {
   const token = window.location.hash.slice(1);
+  return LINK_TOKEN_PATTERN.test(token) ? token : "";
+}
+
+// Upload-only links still clear the fragment after the first read.
+export function takeLinkToken() {
+  const token = readLinkToken();
   if (window.location.hash) {
     window.history.replaceState(
       window.history.state,
@@ -11,7 +16,7 @@ export function takeLinkToken() {
       window.location.pathname,
     );
   }
-  return LINK_TOKEN_PATTERN.test(token) ? token : "";
+  return token;
 }
 
 export function linkFetch(path: string, token: string, init?: RequestInit) {

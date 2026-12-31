@@ -9,7 +9,7 @@ import {
   LINK_REVOKED,
   linkFetch,
   linkUpload,
-  takeLinkToken,
+  readLinkToken,
 } from "@/lib/link-client";
 
 const API = "/api/guest-album";
@@ -113,7 +113,7 @@ export default function FamilyAlbum() {
   );
 
   useEffect(() => {
-    token.current ??= takeLinkToken();
+    token.current = readLinkToken();
     // Opening another link in this tab only changes the fragment.
     const reload = () => window.location.reload();
     window.addEventListener("hashchange", reload);
