@@ -2,7 +2,7 @@ import "server-only";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, count, eq, isNull, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { photos, uploadLinks } from "@/db/schema";
+import { familyLinks, photos, uploadLinks } from "@/db/schema";
 import type { PhotoStore } from "./blob";
 import { validatedJpeg } from "./jpeg";
 import { MAX_JPEG_BYTES } from "./image-limits";
@@ -15,7 +15,17 @@ import {
 
 const hash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
-const utcDay = () => new Date().toISOString().slice(0, 10);
+const utcDay = (now = new Date()) => now.toISOString().slice(0, 10);
+
+function familyUnlimitedUntil(now: Date) {
+  const value = process.env.FAMILY_UPLOAD_UNLIMITED_UNTIL;
+  if (!value || !/^\d{4}-/.test(value)) return null;
+  const expiry = new Date(value);
+  if (!(expiry > now)) return null;
+  // Round-trip to reject local times, offsets and normalized invalid dates.
+  const iso = expiry.toISOString();
+  return value === iso || value === iso.replace(".000Z", "Z") ? iso : null;
+}
 
 function tokenFrom(request: Request) {
   const value = /^Bearer ([0-9a-f]{64})$/.exec(
@@ -79,11 +89,26 @@ export function createGuestUploads(
     return and(eq(links.tokenHash, digest), isNull(links.revokedAt));
   }
 
-  function available(row: typeof links.$inferSelect) {
-    return (
-      row.attemptsTotal < LINK_TOTAL_ATTEMPTS &&
-      (row.day !== utcDay() || row.attemptsDay < LINK_DAILY_ATTEMPTS)
-    );
+  const family = links === familyLinks;
+
+  function quota(row: typeof links.$inferSelect, now = new Date()) {
+    const unlimitedUntil = family ? familyUnlimitedUntil(now) : null;
+    const used = row.day === utcDay(now) ? row.attemptsDay : 0;
+    // null means uncapped. Zero always means exhausted.
+    return {
+      remaining: family
+        ? null
+        : Math.max(0, LINK_TOTAL_ATTEMPTS - row.attemptsTotal),
+      todayRemaining: unlimitedUntil
+        ? null
+        : Math.max(0, LINK_DAILY_ATTEMPTS - used),
+      unlimitedUntil,
+    };
+  }
+
+  function available(row: typeof links.$inferSelect, now: Date) {
+    const { remaining, todayRemaining } = quota(row, now);
+    return remaining !== 0 && todayRemaining !== 0;
   }
 
   return {
@@ -99,11 +124,7 @@ export function createGuestUploads(
       return {
         active: true as const,
         createdAt: link.createdAt.toISOString(),
-        remaining: Math.max(0, LINK_TOTAL_ATTEMPTS - link.attemptsTotal),
-        todayRemaining: Math.max(
-          0,
-          LINK_DAILY_ATTEMPTS - (link.day === utcDay() ? link.attemptsDay : 0),
-        ),
+        ...quota(link),
       };
     },
 
@@ -160,7 +181,16 @@ export function createGuestUploads(
       try {
         const [link] = await db.select().from(links).where(activeHash(digest));
         if (!link || !adminIds.has(link.ownerId)) return result(401);
-        return result(available(link) ? 204 : 429);
+        if (!available(link, new Date())) return result(429);
+        if (family) {
+          // Advisory only. Publication checks again under the owner lock.
+          const [{ total }] = await db
+            .select({ total: count() })
+            .from(photos)
+            .where(eq(photos.ownerId, link.ownerId));
+          if (total >= MAX_ALBUM_PHOTOS) return result(429);
+        }
+        return result(204);
       } catch {
         return result(503);
       }
@@ -189,8 +219,9 @@ export function createGuestUploads(
             .for("update");
           if (!link || !adminIds.has(link.ownerId))
             return { status: 401 as const };
-          if (!available(link)) return { status: 429 as const };
-          const today = utcDay();
+          const now = new Date();
+          if (!available(link, now)) return { status: 429 as const };
+          const today = utcDay(now);
           await tx
             .update(links)
             .set({

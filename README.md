@@ -101,7 +101,10 @@ hash is stored, so save the link or QR when it is generated.
 
 - `GET /api/guest-album` returns `{"photos":["<uuid>"]}`, newest first.
 - `GET /api/guest-album/<photo-uuid>` returns one private JPEG.
-- `POST /api/guest-album` adds a JPEG under the guest upload rules above.
+- `HEAD /api/guest-album` checks upload availability without consuming an
+  attempt. It returns 204 when available or 429 at the daily or album limit.
+- `POST /api/guest-album` adds a JPEG with the same 768 KiB limit and validation
+  as upload-only links. It rechecks quota and capacity on the server.
 
 Every request needs the Bearer token and rechecks revocation and the admin
 allowlist. Responses are not cacheable and contain no owner, uploader or storage
@@ -110,13 +113,32 @@ memory, so a reload needs the original link. It loads eight photos at a time.
 Revoking stops new requests but cannot recall photos someone already saved or
 has open.
 
-Family uploads have their own limits of 50 attempts per UTC day and 500 per
-link, separate from the upload-only link. The 1,000-photo album limit is shared;
-albums already over it return 413 and cannot be viewed through the link. Viewing
-has no per-link limit, so revoke a link that spreads too widely.
+Family links have **no lifetime attempt limit**. Existing printed QR codes
+keep working without a migration or reissue, even after 500 attempts.
+The default is 50 attempts per UTC day. Upload-only links still have both
+their 50/day and 500 lifetime limits. The 1,000-photo limit per owner applies
+to every upload. Browsing is independent of upload limits. Albums already
+over 1,000 photos return 413 on listing.
 
-Test in an isolated database first. For rollout, apply the additive
-`db/family-links.sql` after `db/upload-links.sql`, then deploy. Until the
+### Temporarily preload family photos
+
+Set the server-only `FAMILY_UPLOAD_UNLIMITED_UNTIL` to a future UTC timestamp
+in `YYYY-MM-DDTHH:mm:ssZ` or `YYYY-MM-DDTHH:mm:ss.sssZ` format. This pauses
+the daily attempt limit for **all family links** on that deployment. Missing,
+invalid and expired values enforce the normal limit. Attempts still count.
+At the exact cutoff, a link with 50 or more attempts that UTC day must wait
+until 00:00 UTC. No scheduled job or redeploy is needed for expiry.
+
+The owner's Family album dialog shows the cutoff or the remaining daily
+attempts. Its status uses `null` for uncapped counts and zero for exhausted
+counts. Reopen the dialog to refresh. The setting never overrides revocation,
+owner checks, image validation or album capacity.
+
+### First-time family album setup
+
+Existing family albums need no database changes for preloading. For a new
+installation, test in an isolated database first. Apply `db/family-links.sql`
+after `db/upload-links.sql`, then deploy. Until the
 migration runs, family requests with a well-formed token return 503.
 Upload-only links, devices and the dashboard keep working. Generate the
 shareable link from the production site after deployment.

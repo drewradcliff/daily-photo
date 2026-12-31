@@ -36,6 +36,8 @@ export async function linkUpload(path: string, token: string, file: File) {
   });
   if (status === 204) return null;
   if (status === 401) return LINK_REVOKED;
+  if (status === 429 && path === "/api/guest-album")
+    return "The album is full or today's upload limit was reached. Ask the frame owner.";
   if (status === 429)
     return "The upload limit has been reached. Try again tomorrow or ask the frame owner.";
   if (status === 400 || status === 413 || status === 415)
