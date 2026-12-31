@@ -261,8 +261,13 @@ function ShareLink({ kind }: { kind: typeof uploadLink }) {
               </p>
             )}
             <p className="text-xs text-muted-foreground">
-              {link.todayRemaining} of {LINK_DAILY_ATTEMPTS} attempts left today
-              · {link.remaining} of {LINK_TOTAL_ATTEMPTS} for this link.
+              {link.unlimitedUntil
+                ? `No daily attempt limit until ${new Date(link.unlimitedUntil).toUTCString()}`
+                : `${link.todayRemaining} of ${LINK_DAILY_ATTEMPTS} attempts left today (UTC)`}
+              {" · "}
+              {link.remaining === null
+                ? "No lifetime attempt limit. Album holds up to 1,000 photos."
+                : `${link.remaining} of ${LINK_TOTAL_ATTEMPTS} for this link.`}
             </p>
             {confirmRevoke ? (
               <div className="space-y-2 rounded-lg border p-3">

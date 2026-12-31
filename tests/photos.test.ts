@@ -110,6 +110,7 @@ before(async () => {
   );
 });
 beforeEach(async () => {
+  delete process.env.FAMILY_UPLOAD_UNLIMITED_UNTIL;
   await client.exec(
     "TRUNCATE private_photos, photo_devices, photo_upload_links, photo_family_links",
   );
@@ -891,4 +892,123 @@ test("missing family migration fails closed and leaves existing links working", 
       "ALTER TABLE pending_migration RENAME TO photo_family_links",
     );
   }
+});
+
+test("the printed family QR keeps uploading past 500 with the daily limit in force", async () => {
+  const token = (await ownerLinks.generateLink())!;
+  await db.update(familyLinks).set({ attemptsTotal: 500, attemptsDay: 49 });
+  const check = () => visitor.check(guestRequest(token));
+  assert.equal((await check()).status, 204);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 204);
+  assert.equal((await check()).status, 429);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 429);
+  const info = await ownerLinks.currentLink();
+  assert.ok(info?.active);
+  assert.equal(info.remaining, null);
+  assert.equal(info.todayRemaining, 0);
+  assert.equal(info.unlimitedUntil, null);
+  const [row] = await db.select().from(familyLinks);
+  assert.equal(row.attemptsTotal, 501);
+  assert.equal(row.tokenHash, createHash("sha256").update(token).digest("hex"));
+});
+
+test("the daily limit resumes at the UTC instant, even after many family attempts", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2030-01-01T11:59:59Z"),
+  });
+  const token = (await ownerLinks.generateLink())!;
+  await db.update(familyLinks).set({ attemptsTotal: 2100, attemptsDay: 1500 });
+  const check = () => visitor.check(guestRequest(token));
+  for (const value of [
+    "",
+    "tomorrow",
+    "2030-01-01T11:59:58Z",
+    "2031-01-01",
+    "2031-02-29T12:00:00Z",
+    "2031-01-01T12:00:00",
+    "2031-01-01T12:00:00+02:00",
+    "2031-01-01T24:00:00Z",
+  ]) {
+    process.env.FAMILY_UPLOAD_UNLIMITED_UNTIL = value;
+    assert.equal((await check()).status, 429, value);
+    assert.equal(
+      (await visitor.upload(albumRequest(token, tiny))).status,
+      429,
+      value,
+    );
+  }
+  process.env.FAMILY_UPLOAD_UNLIMITED_UNTIL = "2030-01-01T12:00:00Z";
+  const active = await ownerLinks.currentLink();
+  assert.ok(active?.active);
+  assert.equal(active.remaining, null);
+  assert.equal(active.todayRemaining, null);
+  assert.equal(active.unlimitedUntil, "2030-01-01T12:00:00.000Z");
+  assert.equal((await check()).status, 204);
+  assert.equal((await visitor.upload(albumRequest(token, "bad"))).status, 400);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 204);
+  const [row] = await db.select().from(familyLinks);
+  assert.equal(row.attemptsDay, 1502);
+  assert.equal(row.attemptsTotal, 2102);
+
+  t.mock.timers.tick(1000);
+  assert.equal((await check()).status, 429);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 429);
+  const expired = await ownerLinks.currentLink();
+  assert.ok(expired?.active);
+  assert.equal(expired.todayRemaining, 0);
+  assert.equal(expired.unlimitedUntil, null);
+  assert.equal((await display.familyAlbum(albumRequest(token))).status, 200);
+  t.mock.timers.tick(12 * 60 * 60 * 1000);
+  assert.equal((await check()).status, 204);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 204);
+  const reset = await ownerLinks.currentLink();
+  assert.ok(reset?.active);
+  assert.equal(reset.todayRemaining, 49);
+});
+
+test("preloading preserves upload-only limits, authorization, validation and album capacity", async () => {
+  process.env.FAMILY_UPLOAD_UNLIMITED_UNTIL = "2099-01-01T00:00:00.000Z";
+  const token = (await ownerLinks.generateLink())!;
+  const old = (await aliceLinks.generateLink())!;
+  for (const limits of [
+    { attemptsDay: 50, attemptsTotal: 50 },
+    { attemptsDay: 0, attemptsTotal: 500 },
+  ]) {
+    await db.update(uploadLinks).set(limits);
+    assert.equal((await publicUploads.check(guestRequest(old))).status, 429);
+    assert.equal(
+      (await publicUploads.upload(guestRequest(old, tiny))).status,
+      429,
+    );
+    const info = await aliceLinks.currentLink();
+    assert.ok(info?.active);
+    assert.equal(info.remaining, 500 - limits.attemptsTotal);
+    assert.equal(info.todayRemaining, 50 - limits.attemptsDay);
+  }
+  await db.update(familyLinks).set({ attemptsDay: 100, attemptsTotal: 800 });
+  assert.equal((await visitor.upload(albumRequest(old, tiny))).status, 401);
+  assert.equal((await visitor.check(guestRequest(old))).status, 401);
+  assert.equal(
+    (
+      await visitor.upload(
+        albumRequest(token, new Uint8Array(MAX_JPEG_BYTES + 1)),
+      )
+    ).status,
+    400,
+  );
+  await db.insert(photos).values(
+    Array.from({ length: 1000 }, () => ({
+      id: randomUUID(),
+      ownerId: "user_a",
+    })),
+  );
+  assert.equal((await visitor.check(guestRequest(token))).status, 429);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 429);
+  assert.equal((await display.familyAlbum(albumRequest(token))).status, 200);
+  await ownerLinks.revokeLink();
+  assert.equal((await visitor.check(guestRequest(token))).status, 401);
+  assert.equal((await visitor.upload(albumRequest(token, tiny))).status, 401);
+  assert.equal((await display.familyAlbum(albumRequest(token))).status, 401);
+  assert.deepEqual(calls, []);
 });
