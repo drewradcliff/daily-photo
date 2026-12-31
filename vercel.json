@@ -3,7 +3,8 @@
   "git": {
     "deploymentEnabled": {
       "drew/family-album": false,
-      "drew/family-preload": false
+      "drew/family-preload": false,
+      "drew/album-refresh": false
     }
   }
 }

@@ -15,6 +15,27 @@ const nextConfig = {
           noindex,
         ],
       })),
+      {
+        source: "/album",
+        // The fragment stays in the address bar. Keep scripts and network
+        // requests local. Next needs inline hydration and dev-only eval.
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value: [
+              "default-src 'self'",
+              `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
+              "style-src 'self' 'unsafe-inline'",
+              "img-src 'self' blob: data:",
+              "connect-src 'self'",
+              "base-uri 'none'",
+              "object-src 'none'",
+              "form-action 'none'",
+              "frame-ancestors 'none'",
+            ].join("; "),
+          },
+        ],
+      },
       { source: "/api/guest-album/:path*", headers: [noindex] },
     ];
   },
